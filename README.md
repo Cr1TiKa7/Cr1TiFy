@@ -1,0 +1,66 @@
+# Cr1TiFy
+
+A small Spotify client in Rust: a library for the Spotify Web API plus a CLI on top of it.
+It controls your Spotify account (search, playlists, playback on your devices). It does not play audio itself.
+
+## Setup
+
+1. Create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
+2. Add the redirect URI `http://127.0.0.1:8888/callback` (Spotify no longer accepts `localhost`).
+3. Copy the **Client ID**. No client secret is needed, login uses PKCE.
+
+```powershell
+cargo run -- login --client-id <YOUR_CLIENT_ID>
+```
+
+You can also set `CR1TIFY_CLIENT_ID` instead of passing the flag. The session (including tokens) is saved to
+`%APPDATA%\cr1tify\session.json` on Windows and refreshed automatically. It never lives in this repository.
+
+## CLI
+
+```text
+cr1tify login --client-id <ID>      browser login
+cr1tify whoami                      logged in user and plan
+cr1tify search "daft punk" -t track search (track, album, artist, playlist)
+cr1tify playlists                   your playlists
+cr1tify status                      what is playing now
+cr1tify devices                     playback devices
+cr1tify play [URI...] [--device ID] resume, play tracks, or play an album/artist/playlist URI
+cr1tify pause | next | prev
+cr1tify queue [add <track>]         show the queue, or append a track (cannot be undone via the API)
+cr1tify playlist <uri|url|id>       tracks of a playlist you own or collaborate on
+cr1tify saved                       your liked songs
+cr1tify volume 40                   0 to 100
+cr1tify seek 1:30                   seconds, m:ss or h:mm:ss
+cr1tify shuffle on|off
+cr1tify repeat off|track|context
+cr1tify logout                      delete the saved session
+```
+
+If a new version asks for more permissions (for example `saved` needs `user-library-read`), run `login` again.
+
+Playback commands need an active Spotify device (open Spotify on your PC or phone) and Spotify Premium.
+
+## Library
+
+```rust
+use cr1tify::{Client, SearchType};
+
+let client = Client::from_default_store()?;
+let results = client.search("daft punk", &[SearchType::Track], 5).await?;
+```
+
+Modules: `auth` (PKCE, callback server, session store), `client` (requests, token refresh, error handling),
+`models` (lenient serde types).
+
+## Development
+
+```powershell
+cargo test      # unit tests plus client tests against a local mock server
+cargo clippy --all-targets
+```
+
+## Roadmap
+
+- Save and remove tracks, edit playlists
+- A TUI

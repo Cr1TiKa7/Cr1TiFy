@@ -1,0 +1,356 @@
+use clap::{Parser, Subcommand};
+use cr1tify::{
+    Client, Error, PlayTarget, Result, SearchType, SessionStore,
+    auth::{self, DEFAULT_REDIRECT_URI, DEFAULT_SCOPES},
+    models::{RepeatMode, format_duration, parse_position, parse_spotify_id, spotify_uri},
+};
+
+#[derive(Parser)]
+#[command(name = "cr1tify", version, about = "A small Spotify client")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Log in via the browser (OAuth with PKCE)
+    Login {
+        /// Client ID of your app from the Spotify Developer Dashboard
+        #[arg(long, env = "CR1TIFY_CLIENT_ID")]
+        client_id: String,
+        /// Must match a redirect URI registered for your app
+        #[arg(long, default_value = DEFAULT_REDIRECT_URI)]
+        redirect_uri: String,
+    },
+    /// Delete the saved session
+    Logout,
+    /// Show the logged in user
+    Whoami,
+    /// Search for tracks, albums, artists or playlists
+    Search {
+        query: String,
+        /// track, album, artist or playlist
+        #[arg(short = 't', long = "type", default_value = "track")]
+        kind: String,
+        #[arg(short, long, default_value_t = 10)]
+        limit: u32,
+    },
+    /// List your playlists
+    Playlists {
+        #[arg(short, long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Show the tracks of a playlist (URI, URL or ID)
+    Playlist {
+        playlist: String,
+        #[arg(short, long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Show your saved (liked) tracks
+    Saved {
+        #[arg(short, long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Show the play queue, or add a track to it
+    Queue {
+        #[command(subcommand)]
+        action: Option<QueueAction>,
+    },
+    /// Show what is playing right now
+    Status,
+    /// List available playback devices
+    Devices,
+    /// Resume playback, or play track URIs or an album/artist/playlist URI
+    Play {
+        uris: Vec<String>,
+        #[arg(long)]
+        device: Option<String>,
+    },
+    Pause {
+        #[arg(long)]
+        device: Option<String>,
+    },
+    Next {
+        #[arg(long)]
+        device: Option<String>,
+    },
+    Prev {
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Set the volume (0 to 100)
+    Volume {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..=100))]
+        percent: u8,
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Jump to a position in the current track, e.g. 90, 1:30 or 1:02:03
+    Seek {
+        position: String,
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Turn shuffle on or off
+    Shuffle {
+        #[arg(value_enum)]
+        state: OnOff,
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Set repeat mode: off, track or context
+    Repeat {
+        mode: RepeatMode,
+        #[arg(long)]
+        device: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum QueueAction {
+    /// Add a track (URI, URL or ID) to the end of the queue. This cannot be undone via the API.
+    Add {
+        track: String,
+        #[arg(long)]
+        device: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(e) = run(Cli::parse()).await {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    match cli.command {
+        Command::Login {
+            client_id,
+            redirect_uri,
+        } => login(&client_id, &redirect_uri).await,
+        Command::Logout => {
+            let store = SessionStore::open_default()?;
+            if store.delete()? {
+                println!("Logged out, removed {}", store.path().display());
+            } else {
+                println!("Not logged in");
+            }
+            Ok(())
+        }
+        command => {
+            let client = Client::from_default_store()?;
+            authed(&client, command).await
+        }
+    }
+}
+
+async fn login(client_id: &str, redirect_uri: &str) -> Result<()> {
+    let http = reqwest::Client::new();
+    let session = auth::login(&http, client_id, redirect_uri, DEFAULT_SCOPES, |url| {
+        println!("Opening your browser. If nothing happens, open this URL:\n\n{url}\n");
+        let _ = webbrowser::open(url);
+    })
+    .await?;
+    let store = SessionStore::open_default()?;
+    store.save(&session)?;
+    println!("Logged in. Session saved to {}", store.path().display());
+    Ok(())
+}
+
+async fn authed(client: &Client, command: Command) -> Result<()> {
+    match command {
+        Command::Whoami => {
+            let me = client.me().await?;
+            println!("{} ({})", me.display_name.as_deref().unwrap_or(&me.id), me.id);
+            if let Some(p) = me.product {
+                println!("plan: {p}");
+            }
+            if let Some(c) = me.country {
+                println!("country: {c}");
+            }
+        }
+        Command::Search { query, kind, limit } => {
+            let ty = parse_type(&kind)?;
+            let res = client.search(&query, &[ty], limit).await?;
+            match ty {
+                SearchType::Track => {
+                    for t in res.tracks.map(|p| p.items).unwrap_or_default() {
+                        println!("{:<40} {} [{}]", t.name, t.artist_names(), format_duration(t.duration_ms));
+                        println!("    {}", t.uri);
+                    }
+                }
+                SearchType::Album => {
+                    for a in res.albums.map(|p| p.items).unwrap_or_default() {
+                        let artists = a.artists.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ");
+                        println!("{:<40} {} ({})", a.name, artists, a.release_date.as_deref().unwrap_or("?"));
+                        println!("    {}", a.uri);
+                    }
+                }
+                SearchType::Artist => {
+                    for a in res.artists.map(|p| p.items).unwrap_or_default() {
+                        println!("{:<40} {}", a.name, a.uri);
+                    }
+                }
+                SearchType::Playlist => {
+                    for p in res.playlists.map(|p| p.items).unwrap_or_default() {
+                        println!("{:<40} {}", p.name, p.uri);
+                    }
+                }
+            }
+        }
+        Command::Playlists { limit } => {
+            for p in client.my_playlists(limit, 0).await?.items {
+                let count = p.tracks.map(|t| t.total.to_string()).unwrap_or_else(|| "?".into());
+                println!("{:<40} {:>5} tracks  {}", p.name, count, p.uri);
+            }
+        }
+        Command::Playlist { playlist, limit } => {
+            let id = parse_spotify_id(&playlist, "playlist").ok_or_else(|| {
+                Error::InvalidInput(format!("`{playlist}` is not a playlist URI, URL or ID"))
+            })?;
+            let page = client.playlist_items(&id, limit, 0).await.map_err(|e| match e {
+                Error::Api { status: 403, message } => Error::Api {
+                    status: 403,
+                    message: format!(
+                        "{message} (Spotify only lets an app read the tracks of playlists you own or collaborate on)"
+                    ),
+                },
+                other => other,
+            })?;
+            for (i, entry) in page.items.iter().enumerate() {
+                match &entry.item {
+                    Some(t) => println!(
+                        "{:>3}. {:<40} {} [{}]",
+                        i + 1,
+                        t.name,
+                        t.artist_names(),
+                        format_duration(t.duration_ms)
+                    ),
+                    None => println!("{:>3}. (unavailable)", i + 1),
+                }
+            }
+            if page.total as usize > page.items.len() {
+                println!("... showing {} of {}", page.items.len(), page.total);
+            }
+        }
+        Command::Saved { limit } => {
+            let page = client.saved_tracks(limit, 0).await?;
+            for s in &page.items {
+                let t = &s.track;
+                println!("{:<40} {} [{}]", t.name, t.artist_names(), format_duration(t.duration_ms));
+            }
+            if page.total as usize > page.items.len() {
+                println!("... showing {} of {}", page.items.len(), page.total);
+            }
+        }
+        Command::Queue { action: None } => {
+            let q = client.queue().await?;
+            match q.currently_playing {
+                Some(t) => println!("now: {} by {}", t.name, t.artist_names()),
+                None => println!("now: nothing"),
+            }
+            if q.queue.is_empty() {
+                println!("queue is empty");
+            }
+            for (i, t) in q.queue.iter().take(20).enumerate() {
+                println!("{:>3}. {:<40} {}", i + 1, t.name, t.artist_names());
+            }
+            if q.queue.len() > 20 {
+                println!("... and {} more", q.queue.len() - 20);
+            }
+        }
+        Command::Queue {
+            action: Some(QueueAction::Add { track, device }),
+        } => {
+            let uri = spotify_uri(&track, "track").ok_or_else(|| {
+                Error::InvalidInput(format!("`{track}` is not a track URI, URL or ID"))
+            })?;
+            client.add_to_queue(&uri, device.as_deref()).await?;
+            println!("Added {uri} to the queue");
+        }
+        Command::Status => match client.playback_state().await? {
+            None => println!("Nothing is playing"),
+            Some(s) => {
+                let icon = if s.is_playing { "playing" } else { "paused" };
+                match &s.item {
+                    Some(t) => println!(
+                        "{icon}: {} by {} [{} / {}]",
+                        t.name,
+                        t.artist_names(),
+                        format_duration(s.progress_ms.unwrap_or(0)),
+                        format_duration(t.duration_ms)
+                    ),
+                    None => println!("{icon}"),
+                }
+                if let Some(d) = s.device {
+                    let volume = d.volume_percent.map(|v| format!(", volume {v}%")).unwrap_or_default();
+                    println!("device: {} ({}){volume}", d.name, d.kind);
+                }
+                let shuffle = match s.shuffle_state {
+                    Some(true) => "on",
+                    _ => "off",
+                };
+                println!("shuffle: {shuffle}, repeat: {}", s.repeat_state.as_deref().unwrap_or("off"));
+            }
+        },
+        Command::Devices => {
+            for d in client.devices().await? {
+                let active = if d.is_active { "*" } else { " " };
+                println!("{active} {:<30} {:<12} {}", d.name, d.kind, d.id.as_deref().unwrap_or("-"));
+            }
+        }
+        Command::Play { uris, device } => {
+            let target = if uris.is_empty() {
+                PlayTarget::Resume
+            } else if uris.iter().all(|u| u.starts_with("spotify:track:")) {
+                PlayTarget::Uris(uris)
+            } else if uris.len() == 1 {
+                PlayTarget::Context(uris.into_iter().next().unwrap())
+            } else {
+                return Err(Error::InvalidInput(
+                    "pass track URIs, or exactly one album/artist/playlist URI".into(),
+                ));
+            };
+            client.play(target, device.as_deref()).await?;
+        }
+        Command::Pause { device } => client.pause(device.as_deref()).await?,
+        Command::Next { device } => client.next(device.as_deref()).await?,
+        Command::Prev { device } => client.previous(device.as_deref()).await?,
+        Command::Volume { percent, device } => client.set_volume(percent, device.as_deref()).await?,
+        Command::Seek { position, device } => {
+            let ms = parse_position(&position).ok_or_else(|| {
+                Error::InvalidInput(format!("invalid position `{position}`, use 90, 1:30 or 1:02:03"))
+            })?;
+            client.seek(ms, device.as_deref()).await?;
+        }
+        Command::Shuffle { state, device } => {
+            client
+                .set_shuffle(matches!(state, OnOff::On), device.as_deref())
+                .await?
+        }
+        Command::Repeat { mode, device } => client.set_repeat(mode, device.as_deref()).await?,
+        Command::Login { .. } | Command::Logout => unreachable!("handled in run"),
+    }
+    Ok(())
+}
+
+fn parse_type(s: &str) -> Result<SearchType> {
+    match s {
+        "track" => Ok(SearchType::Track),
+        "album" => Ok(SearchType::Album),
+        "artist" => Ok(SearchType::Artist),
+        "playlist" => Ok(SearchType::Playlist),
+        other => Err(Error::InvalidInput(format!(
+            "unknown type `{other}`, use track, album, artist or playlist"
+        ))),
+    }
+}

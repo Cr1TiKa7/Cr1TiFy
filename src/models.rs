@@ -1,0 +1,415 @@
+//! Lenient models for the parts of the Spotify Web API we use.
+//! Almost everything except names is optional so API changes do not break parsing.
+
+use serde::{Deserialize, Deserializer};
+
+fn skip_nulls<'de, D, T>(d: D) -> std::result::Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let items: Vec<Option<T>> = Vec::deserialize(d)?;
+    Ok(items.into_iter().flatten().collect())
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+pub struct Page<T> {
+    #[serde(default = "Vec::new", deserialize_with = "skip_nulls")]
+    pub items: Vec<T>,
+    #[serde(default)]
+    pub total: u32,
+    #[serde(default)]
+    pub limit: u32,
+    #[serde(default)]
+    pub offset: u32,
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct User {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub product: Option<String>,
+    #[serde(default)]
+    pub uri: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Artist {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub uri: String,
+    #[serde(default)]
+    pub genres: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Album {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub uri: String,
+    #[serde(default)]
+    pub artists: Vec<Artist>,
+    #[serde(default)]
+    pub release_date: Option<String>,
+    #[serde(default)]
+    pub total_tracks: Option<u32>,
+}
+
+/// A track. Also used for podcast episodes in playback state, which lack artists.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Track {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub uri: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub explicit: bool,
+    #[serde(default)]
+    pub artists: Vec<Artist>,
+    #[serde(default)]
+    pub album: Option<Album>,
+}
+
+impl Track {
+    pub fn artist_names(&self) -> String {
+        self.artists
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlaylistOwner {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlaylistTracksRef {
+    #[serde(default)]
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Playlist {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub uri: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub owner: Option<PlaylistOwner>,
+    /// Spotify renamed this field from `tracks` to `items`, accept both.
+    #[serde(default, alias = "items")]
+    pub tracks: Option<PlaylistTracksRef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Device {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub is_active: bool,
+    #[serde(default)]
+    pub volume_percent: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlaybackState {
+    #[serde(default)]
+    pub is_playing: bool,
+    #[serde(default)]
+    pub progress_ms: Option<u64>,
+    #[serde(default)]
+    pub item: Option<Track>,
+    #[serde(default)]
+    pub device: Option<Device>,
+    #[serde(default)]
+    pub shuffle_state: Option<bool>,
+    #[serde(default)]
+    pub repeat_state: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SavedTrack {
+    #[serde(default)]
+    pub added_at: Option<String>,
+    pub track: Track,
+}
+
+/// One entry of a playlist. `item` is null for removed or unavailable entries.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlaylistItem {
+    #[serde(default)]
+    pub added_at: Option<String>,
+    /// Spotify renamed this field from `track` to `item`, accept both.
+    #[serde(default, alias = "track")]
+    pub item: Option<Track>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Queue {
+    #[serde(default)]
+    pub currently_playing: Option<Track>,
+    #[serde(default, deserialize_with = "skip_nulls")]
+    pub queue: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SearchResults {
+    #[serde(default)]
+    pub tracks: Option<Page<Track>>,
+    #[serde(default)]
+    pub albums: Option<Page<Album>>,
+    #[serde(default)]
+    pub artists: Option<Page<Artist>>,
+    #[serde(default)]
+    pub playlists: Option<Page<Playlist>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchType {
+    Track,
+    Album,
+    Artist,
+    Playlist,
+}
+
+impl SearchType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SearchType::Track => "track",
+            SearchType::Album => "album",
+            SearchType::Artist => "artist",
+            SearchType::Playlist => "playlist",
+        }
+    }
+}
+
+/// What `Client::play` should start.
+#[derive(Debug, Clone)]
+pub enum PlayTarget {
+    /// Resume the current playback.
+    Resume,
+    /// Play these track URIs.
+    Uris(Vec<String>),
+    /// Play an album, artist or playlist URI.
+    Context(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepeatMode {
+    Off,
+    /// Repeat the current track.
+    Track,
+    /// Repeat the current album or playlist.
+    Context,
+}
+
+impl RepeatMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RepeatMode::Off => "off",
+            RepeatMode::Track => "track",
+            RepeatMode::Context => "context",
+        }
+    }
+}
+
+impl std::str::FromStr for RepeatMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        match s {
+            "off" => Ok(RepeatMode::Off),
+            "track" => Ok(RepeatMode::Track),
+            "context" => Ok(RepeatMode::Context),
+            other => Err(format!("unknown repeat mode `{other}`, use off, track or context")),
+        }
+    }
+}
+
+/// Formats milliseconds as `m:ss`.
+pub fn format_duration(ms: u64) -> String {
+    let secs = ms / 1000;
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// Extracts the ID of a given kind (`track`, `playlist`, ...) from a Spotify URI
+/// (`spotify:playlist:ID`), an open.spotify.com URL, or a bare ID.
+pub fn parse_spotify_id(input: &str, kind: &str) -> Option<String> {
+    let input = input.trim();
+    let id = if let Some(rest) = input.strip_prefix("spotify:") {
+        let mut parts = rest.split(':');
+        if parts.next()? != kind {
+            return None;
+        }
+        parts.next()?
+    } else if input.contains("open.spotify.com") {
+        let path = input.split(['?', '#']).next()?;
+        let mut segments = path.split('/');
+        segments.find(|s| *s == kind)?;
+        segments.next()?
+    } else {
+        input
+    };
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| id.to_owned())
+}
+
+/// Like [`parse_spotify_id`] but returns the full `spotify:<kind>:<id>` URI.
+pub fn spotify_uri(input: &str, kind: &str) -> Option<String> {
+    parse_spotify_id(input, kind).map(|id| format!("spotify:{kind}:{id}"))
+}
+
+/// Parses `90`, `1:30` or `1:02:03` (seconds, m:ss, h:mm:ss) into milliseconds.
+pub fn parse_position(s: &str) -> Option<u64> {
+    let mut total: u64 = 0;
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    for (i, part) in parts.iter().enumerate() {
+        let n: u64 = part.parse().ok()?;
+        // Everything after the first part must look like minutes or seconds.
+        if i > 0 && n >= 60 {
+            return None;
+        }
+        total = total.checked_mul(60)?.checked_add(n)?;
+    }
+    total.checked_mul(1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_search_with_null_items() {
+        let json = r#"{
+            "tracks": {
+                "items": [
+                    null,
+                    {"id": "1", "name": "Song", "uri": "spotify:track:1", "duration_ms": 61000,
+                     "artists": [{"id": "a", "name": "A", "uri": "spotify:artist:a"},
+                                 {"id": "b", "name": "B", "uri": "spotify:artist:b"}]}
+                ],
+                "total": 2, "limit": 10, "offset": 0, "next": null
+            }
+        }"#;
+        let res: SearchResults = serde_json::from_str(json).unwrap();
+        let tracks = res.tracks.unwrap();
+        assert_eq!(tracks.items.len(), 1);
+        assert_eq!(tracks.items[0].artist_names(), "A, B");
+        assert_eq!(tracks.total, 2);
+    }
+
+    #[test]
+    fn parses_episode_as_track() {
+        let json = r#"{"is_playing": true, "progress_ms": 5, "item": {"name": "Ep 1", "uri": "spotify:episode:x", "duration_ms": 1000}}"#;
+        let state: PlaybackState = serde_json::from_str(json).unwrap();
+        assert!(state.is_playing);
+        assert_eq!(state.item.unwrap().artist_names(), "");
+    }
+
+    #[test]
+    fn playlist_track_count_accepts_old_and_new_field() {
+        let new: Playlist = serde_json::from_str(r#"{"name":"P","items":{"total":20}}"#).unwrap();
+        let old: Playlist = serde_json::from_str(r#"{"name":"P","tracks":{"total":7}}"#).unwrap();
+        assert_eq!(new.tracks.unwrap().total, 20);
+        assert_eq!(old.tracks.unwrap().total, 7);
+    }
+
+    #[test]
+    fn extracts_spotify_ids() {
+        let id = "6GGoADlhmEGe6Z17PxepOV";
+        assert_eq!(parse_spotify_id(&format!("spotify:playlist:{id}"), "playlist").as_deref(), Some(id));
+        assert_eq!(
+            parse_spotify_id(&format!("https://open.spotify.com/playlist/{id}?si=abc"), "playlist").as_deref(),
+            Some(id)
+        );
+        assert_eq!(
+            parse_spotify_id(&format!("https://open.spotify.com/intl-de/playlist/{id}"), "playlist").as_deref(),
+            Some(id)
+        );
+        assert_eq!(parse_spotify_id(id, "playlist").as_deref(), Some(id));
+        // wrong kind or garbage
+        assert_eq!(parse_spotify_id(&format!("spotify:album:{id}"), "playlist"), None);
+        assert_eq!(parse_spotify_id("https://open.spotify.com/album/abc", "playlist"), None);
+        assert_eq!(parse_spotify_id("not an id!", "track"), None);
+        assert_eq!(parse_spotify_id("", "track"), None);
+        assert_eq!(spotify_uri(id, "track").unwrap(), format!("spotify:track:{id}"));
+    }
+
+    #[test]
+    fn parses_playlist_items_old_and_new_shape() {
+        let new = r#"{"items":[{"added_at":"x","item":{"name":"A","uri":"u"}},{"item":null}],"total":2}"#;
+        let old = r#"{"items":[{"track":{"name":"B","uri":"u"}}],"total":1}"#;
+        let new: Page<PlaylistItem> = serde_json::from_str(new).unwrap();
+        let old: Page<PlaylistItem> = serde_json::from_str(old).unwrap();
+        assert_eq!(new.items[0].item.as_ref().unwrap().name, "A");
+        assert!(new.items[1].item.is_none());
+        assert_eq!(old.items[0].item.as_ref().unwrap().name, "B");
+    }
+
+    #[test]
+    fn parses_queue() {
+        let q: Queue = serde_json::from_str(
+            r#"{"currently_playing":{"name":"Now","uri":"u"},"queue":[{"name":"Next","uri":"u2"},null]}"#,
+        )
+        .unwrap();
+        assert_eq!(q.currently_playing.unwrap().name, "Now");
+        assert_eq!(q.queue.len(), 1);
+        let empty: Queue = serde_json::from_str(r#"{"currently_playing":null,"queue":[]}"#).unwrap();
+        assert!(empty.currently_playing.is_none());
+    }
+
+    #[test]
+    fn parses_positions() {
+        assert_eq!(parse_position("90"), Some(90_000));
+        assert_eq!(parse_position("1:30"), Some(90_000));
+        assert_eq!(parse_position("1:02:03"), Some(3_723_000));
+        assert_eq!(parse_position("0"), Some(0));
+        assert_eq!(parse_position("1:75"), None);
+        assert_eq!(parse_position("abc"), None);
+        assert_eq!(parse_position(""), None);
+        assert_eq!(parse_position("-5"), None);
+    }
+
+    #[test]
+    fn repeat_mode_roundtrip() {
+        for m in [RepeatMode::Off, RepeatMode::Track, RepeatMode::Context] {
+            assert_eq!(m.as_str().parse::<RepeatMode>().unwrap(), m);
+        }
+        assert!("loop".parse::<RepeatMode>().is_err());
+    }
+
+    #[test]
+    fn formats_duration() {
+        assert_eq!(format_duration(61_000), "1:01");
+        assert_eq!(format_duration(0), "0:00");
+    }
+}

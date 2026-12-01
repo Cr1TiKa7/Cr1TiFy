@@ -1,0 +1,186 @@
+//! Exercises the client against a scripted local HTTP server.
+
+use std::sync::{Arc, Mutex};
+
+use cr1tify::{
+    Client, Error, PlayTarget, RepeatMode, Session,
+    auth::{Token, now_secs},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+/// Replies to each incoming request with the next scripted `(status, body)`
+/// and records the raw requests.
+async fn mock_server(script: Vec<(u16, &'static str)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_task = seen.clone();
+    tokio::spawn(async move {
+        for (status, body) in script {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).await.unwrap();
+            seen_task.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let resp = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(resp.as_bytes()).await.unwrap();
+            let _ = s.shutdown().await;
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+fn session(expires_in: i64) -> Session {
+    Session {
+        client_id: "cid".into(),
+        redirect_uri: "http://127.0.0.1:8888/callback".into(),
+        token: Token {
+            access_token: "old".into(),
+            refresh_token: Some("rt".into()),
+            expires_at: (now_secs() as i64 + expires_in) as u64,
+            scope: String::new(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn me_sends_bearer_token_and_parses() {
+    let (base, seen) = mock_server(vec![(200, r#"{"id":"u1","display_name":"Pascal"}"#)]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    let me = client.me().await.unwrap();
+    assert_eq!(me.id, "u1");
+    let req = seen.lock().unwrap()[0].to_lowercase();
+    assert!(req.starts_with("get /me "));
+    assert!(req.contains("authorization: bearer old"));
+}
+
+#[tokio::test]
+async fn expired_token_is_refreshed_before_request() {
+    let (base, seen) = mock_server(vec![
+        (200, r#"{"access_token":"new","expires_in":3600}"#),
+        (200, r#"{"id":"u1"}"#),
+    ])
+    .await;
+    let client = Client::new(session(-10), None).with_base_urls(base.clone(), format!("{base}/token"));
+    client.me().await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("POST /token"));
+    assert!(seen[0].contains("grant_type=refresh_token"));
+    assert!(seen[1].to_lowercase().contains("authorization: bearer new"));
+}
+
+#[tokio::test]
+async fn unauthorized_triggers_one_refresh_and_retry() {
+    let (base, seen) = mock_server(vec![
+        (401, r#"{"error":{"status":401,"message":"The access token expired"}}"#),
+        (200, r#"{"access_token":"new","expires_in":3600}"#),
+        (200, r#"{"id":"u1"}"#),
+    ])
+    .await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    assert_eq!(client.me().await.unwrap().id, "u1");
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn no_playback_is_none_on_204() {
+    let (base, _) = mock_server(vec![(204, "")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    assert!(client.playback_state().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn api_error_message_is_surfaced() {
+    let (base, _) = mock_server(vec![(
+        404,
+        r#"{"error":{"status":404,"message":"Player command failed: No active device found","reason":"NO_ACTIVE_DEVICE"}}"#,
+    )])
+    .await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    match client.play(PlayTarget::Resume, None).await {
+        Err(Error::Api { status, message }) => {
+            assert_eq!(status, 404);
+            assert!(message.contains("No active device"));
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn bodyless_put_and_post_send_content_length_zero() {
+    let (base, seen) = mock_server(vec![(204, ""), (204, "")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    client.pause(None).await.unwrap();
+    client.next(None).await.unwrap();
+    for req in seen.lock().unwrap().iter() {
+        assert!(req.to_lowercase().contains("content-length: 0"), "missing header in: {req}");
+    }
+}
+
+#[tokio::test]
+async fn volume_seek_shuffle_repeat_build_the_right_requests() {
+    let (base, seen) = mock_server(vec![(204, ""), (204, ""), (204, ""), (204, "")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    client.set_volume(150, None).await.unwrap(); // clamped
+    client.seek(90_000, Some("d1")).await.unwrap();
+    client.set_shuffle(true, None).await.unwrap();
+    client.set_repeat(RepeatMode::Context, None).await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("PUT /me/player/volume?volume_percent=100 "));
+    assert!(seen[1].starts_with("PUT /me/player/seek?position_ms=90000&device_id=d1 "));
+    assert!(seen[2].starts_with("PUT /me/player/shuffle?state=true "));
+    assert!(seen[3].starts_with("PUT /me/player/repeat?state=context "));
+}
+
+#[tokio::test]
+async fn queue_saved_and_playlist_items_hit_the_right_endpoints() {
+    let (base, seen) = mock_server(vec![
+        (200, r#"{"currently_playing":{"name":"Now","uri":"u"},"queue":[{"name":"Next","uri":"u2"}]}"#),
+        (204, ""),
+        (200, r#"{"items":[{"added_at":"x","track":{"name":"Liked","uri":"u"}}],"total":1}"#),
+        (200, r#"{"items":[{"item":{"name":"P1","uri":"u"}}],"total":1}"#),
+    ])
+    .await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+
+    let q = client.queue().await.unwrap();
+    assert_eq!(q.queue[0].name, "Next");
+    client.add_to_queue("spotify:track:abc", None).await.unwrap();
+    let saved = client.saved_tracks(5, 10).await.unwrap();
+    assert_eq!(saved.items[0].track.name, "Liked");
+    let items = client.playlist_items("pl1", 3, 0).await.unwrap();
+    assert_eq!(items.items[0].item.as_ref().unwrap().name, "P1");
+
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("GET /me/player/queue "));
+    assert!(seen[1].starts_with("POST /me/player/queue?uri=spotify%3Atrack%3Aabc "));
+    assert!(seen[2].starts_with("GET /me/tracks?limit=5&offset=10 "));
+    assert!(seen[3].starts_with("GET /playlists/pl1/items?limit=3&offset=0 "));
+}
+
+#[tokio::test]
+async fn insufficient_scope_hints_at_relogin() {
+    let (base, _) = mock_server(vec![(403, r#"{"error":{"status":403,"message":"Insufficient client scope"}}"#)]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    let err = client.saved_tracks(1, 0).await.unwrap_err().to_string();
+    assert!(err.contains("Insufficient client scope"));
+    assert!(err.contains("cr1tify login"));
+}
+
+#[tokio::test]
+async fn play_uris_sends_json_body_and_device() {
+    let (base, seen) = mock_server(vec![(204, "")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    client
+        .play(PlayTarget::Uris(vec!["spotify:track:1".into()]), Some("dev1"))
+        .await
+        .unwrap();
+    let req = seen.lock().unwrap()[0].clone();
+    assert!(req.starts_with("PUT /me/player/play?device_id=dev1 "));
+    assert!(req.contains(r#"{"uris":["spotify:track:1"]}"#));
+}

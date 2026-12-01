@@ -1,0 +1,297 @@
+use std::time::Duration;
+
+use reqwest::{
+    Method, StatusCode,
+    header::{CONTENT_LENGTH, RETRY_AFTER},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::json;
+use tokio::sync::Mutex;
+
+use crate::{
+    auth::{self, Session, SessionStore, TOKEN_URL},
+    error::{Error, Result},
+    models::{
+        Device, Page, PlayTarget, PlaybackState, Playlist, PlaylistItem, Queue, RepeatMode,
+        SavedTrack, SearchResults, SearchType, User,
+    },
+};
+
+pub const API_BASE: &str = "https://api.spotify.com/v1";
+/// Refresh the access token this many seconds before it actually expires.
+const REFRESH_MARGIN_SECS: u64 = 60;
+
+pub struct Client {
+    http: reqwest::Client,
+    api_base: String,
+    token_url: String,
+    session: Mutex<Session>,
+    store: Option<SessionStore>,
+}
+
+#[derive(Deserialize)]
+struct ApiErrorBody {
+    error: ApiErrorInner,
+}
+
+#[derive(Deserialize)]
+struct ApiErrorInner {
+    #[serde(default)]
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct DevicesBody {
+    #[serde(default)]
+    devices: Vec<Device>,
+}
+
+impl Client {
+    /// Builds a client from a session. If a store is given, refreshed tokens are saved to it.
+    pub fn new(session: Session, store: Option<SessionStore>) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            api_base: API_BASE.to_owned(),
+            token_url: TOKEN_URL.to_owned(),
+            session: Mutex::new(session),
+            store,
+        }
+    }
+
+    /// Loads the saved session from the default location.
+    pub fn from_default_store() -> Result<Self> {
+        let store = SessionStore::open_default()?;
+        let session = store.load()?;
+        Ok(Self::new(session, Some(store)))
+    }
+
+    /// Overrides the API and token endpoints, useful for tests.
+    pub fn with_base_urls(mut self, api_base: impl Into<String>, token_url: impl Into<String>) -> Self {
+        self.api_base = api_base.into();
+        self.token_url = token_url.into();
+        self
+    }
+
+    async fn access_token(&self, force_refresh: bool) -> Result<String> {
+        let mut session = self.session.lock().await;
+        if force_refresh || session.token.is_expiring(REFRESH_MARGIN_SECS) {
+            let refresh = session
+                .token
+                .refresh_token
+                .clone()
+                .ok_or_else(|| Error::Auth("token expired and no refresh token, log in again".into()))?;
+            session.token =
+                auth::refresh_token(&self.http, &self.token_url, &session.client_id, &refresh).await?;
+            if let Some(store) = &self.store {
+                store.save(&session)?;
+            }
+        }
+        Ok(session.token.access_token.clone())
+    }
+
+    /// Sends a request and returns the raw body (empty for 204). A 401 triggers one token refresh and retry.
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<serde_json::Value>,
+    ) -> Result<String> {
+        let url = format!("{}{}", self.api_base, path);
+        let mut attempt = 0;
+        loop {
+            let token = self.access_token(attempt > 0).await?;
+            let mut req = self.http.request(method.clone(), &url).bearer_auth(token).query(query);
+            req = match &body {
+                Some(b) => req.json(b),
+                // Spotify's front end answers 411 without an explicit Content-Length, and
+                // reqwest omits the header for an empty body.
+                None if method != Method::GET => req.header(CONTENT_LENGTH, 0),
+                None => req,
+            };
+            let resp = req.send().await?;
+            let status = resp.status();
+
+            if status == StatusCode::UNAUTHORIZED && attempt == 0 {
+                attempt += 1;
+                continue;
+            }
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let secs = resp
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1);
+                return Err(Error::RateLimited(Duration::from_secs(secs)));
+            }
+            let text = resp.text().await?;
+            if !status.is_success() {
+                let mut message = serde_json::from_str::<ApiErrorBody>(&text)
+                    .map(|b| b.error.message)
+                    .unwrap_or_else(|_| text.clone());
+                if status == StatusCode::FORBIDDEN && message.contains("Insufficient client scope") {
+                    message.push_str(" (run `cr1tify login` again to grant the new permission)");
+                }
+                return Err(Error::Api {
+                    status: status.as_u16(),
+                    message,
+                });
+            }
+            return Ok(text);
+        }
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<T> {
+        let text = self.send(Method::GET, path, query, None).await?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    // ---- profile ----
+
+    pub async fn me(&self) -> Result<User> {
+        self.get("/me", &[]).await
+    }
+
+    // ---- search ----
+
+    pub async fn search(&self, query: &str, types: &[SearchType], limit: u32) -> Result<SearchResults> {
+        let types = types.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(",");
+        self.get(
+            "/search",
+            &[("q", query.to_owned()), ("type", types), ("limit", limit.to_string())],
+        )
+        .await
+    }
+
+    // ---- library ----
+
+    pub async fn my_playlists(&self, limit: u32, offset: u32) -> Result<Page<Playlist>> {
+        self.get(
+            "/me/playlists",
+            &[("limit", limit.to_string()), ("offset", offset.to_string())],
+        )
+        .await
+    }
+
+    /// Saved ("liked") tracks. Needs the `user-library-read` scope.
+    pub async fn saved_tracks(&self, limit: u32, offset: u32) -> Result<Page<SavedTrack>> {
+        self.get(
+            "/me/tracks",
+            &[("limit", limit.to_string()), ("offset", offset.to_string())],
+        )
+        .await
+    }
+
+    /// Entries of a playlist. `playlist_id` is the bare ID, see [`crate::models::parse_spotify_id`].
+    pub async fn playlist_items(
+        &self,
+        playlist_id: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Page<PlaylistItem>> {
+        self.get(
+            &format!("/playlists/{playlist_id}/items"),
+            &[("limit", limit.to_string()), ("offset", offset.to_string())],
+        )
+        .await
+    }
+
+    // ---- player ----
+
+    pub async fn queue(&self) -> Result<Queue> {
+        self.get("/me/player/queue", &[]).await
+    }
+
+    /// Adds a track or episode URI to the end of the queue. Spotify cannot remove it again.
+    pub async fn add_to_queue(&self, uri: &str, device_id: Option<&str>) -> Result<()> {
+        let mut query = vec![("uri", uri.to_owned())];
+        query.extend(device_query(device_id));
+        self.send(Method::POST, "/me/player/queue", &query, None)
+            .await
+            .map(drop)
+    }
+
+    /// Returns `None` when nothing is playing (Spotify answers 204).
+    pub async fn playback_state(&self) -> Result<Option<PlaybackState>> {
+        let text = self.send(Method::GET, "/me/player", &[], None).await?;
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_str(&text)?))
+    }
+
+    pub async fn devices(&self) -> Result<Vec<Device>> {
+        let body: DevicesBody = self.get("/me/player/devices", &[]).await?;
+        Ok(body.devices)
+    }
+
+    pub async fn play(&self, target: PlayTarget, device_id: Option<&str>) -> Result<()> {
+        let body = match target {
+            PlayTarget::Resume => None,
+            PlayTarget::Uris(uris) => Some(json!({ "uris": uris })),
+            PlayTarget::Context(uri) => Some(json!({ "context_uri": uri })),
+        };
+        self.send(Method::PUT, "/me/player/play", &device_query(device_id), body)
+            .await
+            .map(drop)
+    }
+
+    pub async fn pause(&self, device_id: Option<&str>) -> Result<()> {
+        self.send(Method::PUT, "/me/player/pause", &device_query(device_id), None)
+            .await
+            .map(drop)
+    }
+
+    pub async fn next(&self, device_id: Option<&str>) -> Result<()> {
+        self.send(Method::POST, "/me/player/next", &device_query(device_id), None)
+            .await
+            .map(drop)
+    }
+
+    pub async fn previous(&self, device_id: Option<&str>) -> Result<()> {
+        self.send(Method::POST, "/me/player/previous", &device_query(device_id), None)
+            .await
+            .map(drop)
+    }
+
+    /// Sets the volume, `percent` is clamped to 0..=100.
+    pub async fn set_volume(&self, percent: u8, device_id: Option<&str>) -> Result<()> {
+        let mut query = vec![("volume_percent", percent.min(100).to_string())];
+        query.extend(device_query(device_id));
+        self.send(Method::PUT, "/me/player/volume", &query, None)
+            .await
+            .map(drop)
+    }
+
+    /// Jumps to a position in the current track.
+    pub async fn seek(&self, position_ms: u64, device_id: Option<&str>) -> Result<()> {
+        let mut query = vec![("position_ms", position_ms.to_string())];
+        query.extend(device_query(device_id));
+        self.send(Method::PUT, "/me/player/seek", &query, None)
+            .await
+            .map(drop)
+    }
+
+    pub async fn set_shuffle(&self, on: bool, device_id: Option<&str>) -> Result<()> {
+        let mut query = vec![("state", on.to_string())];
+        query.extend(device_query(device_id));
+        self.send(Method::PUT, "/me/player/shuffle", &query, None)
+            .await
+            .map(drop)
+    }
+
+    pub async fn set_repeat(&self, mode: RepeatMode, device_id: Option<&str>) -> Result<()> {
+        let mut query = vec![("state", mode.as_str().to_owned())];
+        query.extend(device_query(device_id));
+        self.send(Method::PUT, "/me/player/repeat", &query, None)
+            .await
+            .map(drop)
+    }
+}
+
+fn device_query(device_id: Option<&str>) -> Vec<(&'static str, String)> {
+    device_id
+        .map(|d| vec![("device_id", d.to_owned())])
+        .unwrap_or_default()
+}
