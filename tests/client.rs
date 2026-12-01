@@ -210,6 +210,31 @@ async fn library_calls_are_chunked_to_40_uris() {
 }
 
 #[tokio::test]
+async fn albums_and_followed_artists_use_the_right_endpoints() {
+    let (base, seen) = mock_server(vec![
+        (200, r#"{"items":[{"added_at":"x","album":{"name":"Starfire","uri":"spotify:album:1"}}],"total":1}"#),
+        (200, r#"{"items":[{"name":"T1","uri":"spotify:track:t1","duration_ms":1000}],"total":1}"#),
+        (200, r#"{"artists":{"items":[{"name":"A","uri":"spotify:artist:a"}],"total":2,"cursors":{"after":"cur"}}}"#),
+        (200, r#"{"artists":{"items":[{"name":"B","uri":"spotify:artist:b"}],"total":2,"cursors":{"after":null}}}"#),
+    ])
+    .await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+
+    assert_eq!(client.saved_albums(5, 10).await.unwrap().items[0].album.name, "Starfire");
+    assert_eq!(client.album_tracks("alb1", 20, 0).await.unwrap().items[0].name, "T1");
+    let first = client.followed_artists(1, None).await.unwrap();
+    assert_eq!(first.next_cursor(), Some("cur"));
+    let second = client.followed_artists(1, first.next_cursor()).await.unwrap();
+    assert_eq!(second.next_cursor(), None);
+
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("GET /me/albums?limit=5&offset=10 "));
+    assert!(seen[1].starts_with("GET /albums/alb1/tracks?limit=20&offset=0 "));
+    assert!(seen[2].starts_with("GET /me/following?type=artist&limit=1 "));
+    assert!(seen[3].starts_with("GET /me/following?type=artist&limit=1&after=cur "));
+}
+
+#[tokio::test]
 async fn insufficient_scope_hints_at_relogin() {
     let (base, _) = mock_server(vec![(403, r#"{"error":{"status":403,"message":"Insufficient client scope"}}"#)]).await;
     let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));

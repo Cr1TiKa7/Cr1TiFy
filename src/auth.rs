@@ -31,6 +31,8 @@ pub const DEFAULT_SCOPES: &[&str] = &[
     "user-read-currently-playing",
     "user-library-read",
     "user-library-modify",
+    "user-follow-read",
+    "user-follow-modify",
     "playlist-modify-private",
     "playlist-modify-public",
     "playlist-read-private",

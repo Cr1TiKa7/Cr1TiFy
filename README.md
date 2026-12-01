@@ -30,6 +30,11 @@ cr1tify pause | next | prev
 cr1tify queue [add <track>]         show the queue, or append a track (cannot be undone via the API)
 cr1tify playlist <uri|url|id>       tracks of a playlist you own or collaborate on
 cr1tify saved                       your liked songs
+cr1tify albums                      your saved albums
+cr1tify album <uri|url|id>          tracks of an album
+cr1tify album-save|album-remove <album...>
+cr1tify artists                     artists you follow
+cr1tify follow|unfollow <artist...>
 cr1tify like|unlike [track...]      add/remove Liked Songs, no argument means the current track
 cr1tify playlist-create <name> [--public] [--description TEXT]
 cr1tify playlist-add|playlist-remove <playlist> <track...>
@@ -92,4 +97,4 @@ cargo clippy --all-targets
 
 ## Roadmap
 
-- Albums and artists in the library, playlist reordering
+- Playlist reordering

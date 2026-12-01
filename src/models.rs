@@ -161,6 +161,44 @@ pub struct SavedTrack {
     pub track: Track,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct SavedAlbum {
+    #[serde(default)]
+    pub added_at: Option<String>,
+    pub album: Album,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Cursors {
+    #[serde(default)]
+    pub after: Option<String>,
+}
+
+/// A page that is continued with a cursor (`after`) instead of an offset.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+pub struct CursorPage<T> {
+    #[serde(default = "Vec::new", deserialize_with = "skip_nulls")]
+    pub items: Vec<T>,
+    #[serde(default)]
+    pub total: u32,
+    #[serde(default)]
+    pub cursors: Option<Cursors>,
+}
+
+impl<T> CursorPage<T> {
+    /// The cursor for the next page, if there is one.
+    pub fn next_cursor(&self) -> Option<&str> {
+        self.cursors.as_ref()?.after.as_deref()
+    }
+}
+
+/// Response of `GET /me/following?type=artist`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct FollowedArtists {
+    pub artists: CursorPage<Artist>,
+}
+
 /// One entry of a playlist. `item` is null for removed or unavailable entries.
 #[derive(Debug, Clone, Deserialize)]
 pub struct PlaylistItem {
@@ -378,6 +416,27 @@ mod tests {
         assert_eq!(new.items[0].item.as_ref().unwrap().name, "A");
         assert!(new.items[1].item.is_none());
         assert_eq!(old.items[0].item.as_ref().unwrap().name, "B");
+    }
+
+    #[test]
+    fn parses_saved_albums_and_followed_artists() {
+        let albums: Page<SavedAlbum> = serde_json::from_str(
+            r#"{"items":[{"added_at":"x","album":{"name":"Starfire","uri":"spotify:album:1","total_tracks":19,
+                "artists":[{"name":"A","uri":"spotify:artist:a"}]}}],"total":1}"#,
+        )
+        .unwrap();
+        assert_eq!(albums.items[0].album.name, "Starfire");
+        assert_eq!(albums.items[0].album.total_tracks, Some(19));
+
+        let artists: FollowedArtists = serde_json::from_str(
+            r#"{"artists":{"items":[{"name":"A","uri":"spotify:artist:a"}],"total":40,"cursors":{"after":"cur"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(artists.artists.items[0].name, "A");
+        assert_eq!(artists.artists.next_cursor(), Some("cur"));
+        let last: FollowedArtists =
+            serde_json::from_str(r#"{"artists":{"items":[],"total":0,"cursors":{"after":null}}}"#).unwrap();
+        assert_eq!(last.artists.next_cursor(), None);
     }
 
     #[test]

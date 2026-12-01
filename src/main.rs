@@ -75,6 +75,42 @@ enum Command {
     Like { tracks: Vec<String> },
     /// Remove tracks from your Liked Songs, or the current track if none are given
     Unlike { tracks: Vec<String> },
+    /// List your saved albums
+    Albums {
+        #[arg(short, long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Show the tracks of an album (URI, URL or ID)
+    Album {
+        album: String,
+        #[arg(short, long, default_value_t = 50)]
+        limit: u32,
+    },
+    /// Save albums (URI, URL or ID) to your library
+    AlbumSave {
+        #[arg(required = true)]
+        albums: Vec<String>,
+    },
+    /// Remove albums (URI, URL or ID) from your library
+    AlbumRemove {
+        #[arg(required = true)]
+        albums: Vec<String>,
+    },
+    /// List the artists you follow
+    Artists {
+        #[arg(short, long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Follow artists (URI, URL or ID)
+    Follow {
+        #[arg(required = true)]
+        artists: Vec<String>,
+    },
+    /// Unfollow artists (URI, URL or ID)
+    Unfollow {
+        #[arg(required = true)]
+        artists: Vec<String>,
+    },
     /// Show your saved (liked) tracks
     Saved {
         #[arg(short, long, default_value_t = 20)]
@@ -311,6 +347,77 @@ async fn authed(client: &Client, command: Command) -> Result<()> {
                 println!("unliked: {uri}");
             }
         }
+        Command::Albums { limit } => {
+            let page = client.saved_albums(limit, 0).await?;
+            for s in &page.items {
+                let a = &s.album;
+                let artists = a.artists.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ");
+                println!("{:<40} {} ({})", a.name, artists, a.release_date.as_deref().unwrap_or("?"));
+                println!("    {}", a.uri);
+            }
+            if page.total as usize > page.items.len() {
+                println!("... showing {} of {}", page.items.len(), page.total);
+            }
+        }
+        Command::Album { album, limit } => {
+            let id = parse_spotify_id(&album, "album").ok_or_else(|| {
+                Error::InvalidInput(format!("`{album}` is not an album URI, URL or ID"))
+            })?;
+            let page = client.album_tracks(&id, limit, 0).await?;
+            for (i, t) in page.items.iter().enumerate() {
+                println!(
+                    "{:>3}. {:<40} {} [{}]",
+                    i + 1,
+                    t.name,
+                    t.artist_names(),
+                    format_duration(t.duration_ms)
+                );
+            }
+            if page.total as usize > page.items.len() {
+                println!("... showing {} of {}", page.items.len(), page.total);
+            }
+        }
+        Command::AlbumSave { albums } => {
+            let uris = uris_of("album", &albums)?;
+            client.save_to_library(&uris).await?;
+            println!("Saved {} album(s)", uris.len());
+        }
+        Command::AlbumRemove { albums } => {
+            let uris = uris_of("album", &albums)?;
+            client.remove_from_library(&uris).await?;
+            println!("Removed {} album(s)", uris.len());
+        }
+        Command::Artists { limit } => {
+            // The API pages with a cursor and caps each page, so keep going until `limit` is reached.
+            let mut shown = 0u32;
+            let mut after: Option<String> = None;
+            let mut total = 0;
+            while shown < limit {
+                let page = client.followed_artists((limit - shown).min(50), after.as_deref()).await?;
+                total = page.total;
+                for a in &page.items {
+                    println!("{:<40} {}", a.name, a.uri);
+                }
+                shown += page.items.len() as u32;
+                after = page.next_cursor().map(str::to_owned);
+                if page.items.is_empty() || after.is_none() {
+                    break;
+                }
+            }
+            if total > shown {
+                println!("... showing {shown} of {total}");
+            }
+        }
+        Command::Follow { artists } => {
+            let uris = uris_of("artist", &artists)?;
+            client.save_to_library(&uris).await?;
+            println!("Followed {} artist(s)", uris.len());
+        }
+        Command::Unfollow { artists } => {
+            let uris = uris_of("artist", &artists)?;
+            client.remove_from_library(&uris).await?;
+            println!("Unfollowed {} artist(s)", uris.len());
+        }
         Command::Saved { limit } => {
             let page = client.saved_tracks(limit, 0).await?;
             for s in &page.items {
@@ -417,14 +524,18 @@ fn playlist_id(input: &str) -> Result<String> {
         .ok_or_else(|| Error::InvalidInput(format!("`{input}` is not a playlist URI, URL or ID")))
 }
 
-fn track_uris(inputs: &[String]) -> Result<Vec<String>> {
+fn uris_of(kind: &str, inputs: &[String]) -> Result<Vec<String>> {
     inputs
         .iter()
-        .map(|t| {
-            spotify_uri(t, "track")
-                .ok_or_else(|| Error::InvalidInput(format!("`{t}` is not a track URI, URL or ID")))
+        .map(|i| {
+            spotify_uri(i, kind)
+                .ok_or_else(|| Error::InvalidInput(format!("`{i}` is not a {kind} URI, URL or ID")))
         })
         .collect()
+}
+
+fn track_uris(inputs: &[String]) -> Result<Vec<String>> {
+    uris_of("track", inputs)
 }
 
 /// The given tracks, or the currently playing track when none are given.

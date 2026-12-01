@@ -12,8 +12,9 @@ use crate::{
     auth::{self, Session, SessionStore, TOKEN_URL},
     error::{Error, Result},
     models::{
-        Device, Page, PlayTarget, PlaybackState, Playlist, PlaylistItem, Queue, RepeatMode,
-        SavedTrack, SearchResults, SearchType, User,
+        Artist, CursorPage, Device, FollowedArtists, Page, PlayTarget, PlaybackState, Playlist,
+        PlaylistItem, Queue, RepeatMode, SavedAlbum, SavedTrack, SearchResults, SearchType, Track,
+        User,
     },
 };
 
@@ -184,6 +185,35 @@ impl Client {
             &[("limit", limit.to_string()), ("offset", offset.to_string())],
         )
         .await
+    }
+
+    /// Saved albums. Needs the `user-library-read` scope.
+    pub async fn saved_albums(&self, limit: u32, offset: u32) -> Result<Page<SavedAlbum>> {
+        self.get(
+            "/me/albums",
+            &[("limit", limit.to_string()), ("offset", offset.to_string())],
+        )
+        .await
+    }
+
+    /// The tracks of an album (bare album ID).
+    pub async fn album_tracks(&self, album_id: &str, limit: u32, offset: u32) -> Result<Page<Track>> {
+        self.get(
+            &format!("/albums/{album_id}/tracks"),
+            &[("limit", limit.to_string()), ("offset", offset.to_string())],
+        )
+        .await
+    }
+
+    /// Artists you follow. Pass the cursor of the previous page to continue.
+    /// Needs the `user-follow-read` scope.
+    pub async fn followed_artists(&self, limit: u32, after: Option<&str>) -> Result<CursorPage<Artist>> {
+        let mut query = vec![("type", "artist".to_owned()), ("limit", limit.to_string())];
+        if let Some(a) = after {
+            query.push(("after", a.to_owned()));
+        }
+        let body: FollowedArtists = self.get("/me/following", &query).await?;
+        Ok(body.artists)
     }
 
     /// Saves tracks (or other items) to "Liked Songs"/the library. Needs `user-library-modify`.
