@@ -28,7 +28,9 @@ pub fn render(frame: &mut Frame, app: &App) {
     match app.tab {
         Tab::Playing => render_playing(frame, app, body),
         Tab::Playlists => render_playlists(frame, app, body),
+        Tab::Albums => render_albums(frame, app, body),
         Tab::Liked => render_liked(frame, app, body),
+        Tab::Artists => render_artists(frame, app, body),
         Tab::Queue => render_queue(frame, app, body),
         Tab::Search => render_search(frame, app, body),
     }
@@ -98,12 +100,51 @@ fn render_playing(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: true }), area);
 }
 
+/// The tracks of an opened playlist or album, with a "loaded x of y" hint while more pages exist.
+fn render_detail(frame: &mut Frame, app: &App, area: Rect, v: &crate::tui::app::DetailView) {
+    let items = v.tracks.iter().map(|t| ListItem::new(track_line(t))).collect();
+    let title = if v.offset < v.total {
+        format!(" {} ({} of {} loaded, Esc to go back) ", v.name, v.tracks.len(), v.total)
+    } else {
+        format!(" {} (Esc to go back) ", v.name)
+    };
+    render_list(frame, area, items, title, app.view_selected, "No tracks");
+}
+
+fn render_albums(frame: &mut Frame, app: &App, area: Rect) {
+    if let Some(v) = app.detail_view() {
+        return render_detail(frame, app, area, v);
+    }
+    let items = app
+        .albums
+        .iter()
+        .map(|a| {
+            let artists = a.artists.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ");
+            let year = a.release_date.as_deref().and_then(|d| d.get(..4)).unwrap_or("");
+            ListItem::new(format!("{}  -  {artists}  {year}", a.name))
+        })
+        .collect();
+    let title = if app.albums_total as usize > app.albums.len() {
+        format!(" Saved Albums ({} of {} loaded) ", app.albums.len(), app.albums_total)
+    } else {
+        " Saved Albums ".to_owned()
+    };
+    render_list(frame, area, items, title, app.selection(), "Loading albums...");
+}
+
+fn render_artists(frame: &mut Frame, app: &App, area: Rect) {
+    let items = app.artists.iter().map(|a| ListItem::new(a.name.clone())).collect();
+    let title = if app.artists_total as usize > app.artists.len() {
+        format!(" Followed Artists ({} of {} loaded, Enter plays) ", app.artists.len(), app.artists_total)
+    } else {
+        " Followed Artists (Enter plays) ".to_owned()
+    };
+    render_list(frame, area, items, title, app.selection(), "Loading artists...");
+}
+
 fn render_playlists(frame: &mut Frame, app: &App, area: Rect) {
-    match &app.playlist_view {
-        Some(v) => {
-            let items = v.tracks.iter().map(|t| ListItem::new(track_line(t))).collect();
-            render_list(frame, area, items, format!(" {} ", v.name), app.view_selected, "No tracks");
-        }
+    match app.detail_view() {
+        Some(v) => render_detail(frame, app, area, v),
         None => {
             let items = app
                 .playlists
@@ -278,6 +319,66 @@ mod tests {
         assert!(out.contains("> Alpha"), "{out}");
         assert!(out.contains("Beta"));
         assert!(out.contains("2 of 500 loaded"));
+    }
+
+    #[test]
+    fn albums_and_artists_tabs_render_their_rows() {
+        let mut app = App::new();
+        app.apply(Msg::Albums {
+            albums: vec![crate::models::Album {
+                id: Some("1".into()),
+                name: "Starfire".into(),
+                uri: "spotify:album:1".into(),
+                artists: vec![crate::models::Artist {
+                    id: None,
+                    name: "Darko US".into(),
+                    uri: String::new(),
+                    genres: Vec::new(),
+                }],
+                release_date: Some("2024-06-05".into()),
+                total_tracks: Some(19),
+            }],
+            total: 218,
+            offset: 1,
+            append: false,
+        });
+        app.tab = Tab::Albums;
+        let out = draw(&app, 100, 24);
+        assert!(out.contains("> Starfire  -  Darko US  2024"), "{out}");
+        assert!(out.contains("1 of 218 loaded"));
+        assert!(out.contains("Albums"));
+
+        app.apply(Msg::Artists {
+            artists: vec![crate::models::Artist {
+                id: None,
+                name: "Sleep Token".into(),
+                uri: "spotify:artist:1".into(),
+                genres: Vec::new(),
+            }],
+            total: 1,
+            next: None,
+            append: false,
+        });
+        app.tab = Tab::Artists;
+        assert!(draw(&app, 100, 24).contains("> Sleep Token"));
+    }
+
+    #[test]
+    fn opened_album_shows_the_back_hint() {
+        let mut app = App::new();
+        app.tab = Tab::Albums;
+        app.apply(Msg::DetailTracks {
+            tab: Tab::Albums,
+            name: "Starfire".into(),
+            uri: "spotify:album:1".into(),
+            tracks: vec![tests_support::track("Intro")],
+            total: 1,
+            offset: 1,
+            append: false,
+        });
+        let out = draw(&app, 100, 24);
+        assert!(out.contains("Starfire (Esc to go back)"), "{out}");
+        assert!(out.contains("> Intro"));
     }
 
     #[test]

@@ -264,6 +264,25 @@ async fn insufficient_scope_hints_at_relogin() {
 }
 
 #[tokio::test]
+async fn play_context_at_a_track_sends_an_offset() {
+    let (base, seen) = mock_server(vec![(204, "")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    client
+        .play(
+            PlayTarget::ContextAt {
+                context_uri: "spotify:album:al".into(),
+                track_uri: "spotify:track:tr".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let req = seen.lock().unwrap()[0].clone();
+    assert!(req.contains(r#""context_uri":"spotify:album:al""#));
+    assert!(req.contains(r#""offset":{"uri":"spotify:track:tr"}"#));
+}
+
+#[tokio::test]
 async fn play_uris_sends_json_body_and_device() {
     let (base, seen) = mock_server(vec![(204, "")]).await;
     let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));

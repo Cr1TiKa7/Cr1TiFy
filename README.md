@@ -25,7 +25,7 @@ cr1tify search "daft punk" -t track search (track, album, artist, playlist)
 cr1tify playlists                   your playlists
 cr1tify status                      what is playing now
 cr1tify devices                     playback devices
-cr1tify play [URI...] [--device ID] resume, play tracks, or play an album/artist/playlist URI
+cr1tify play [URI...] [--from TRACK] [--device ID]   resume, play tracks, or play an album/artist/playlist URI (--from starts it at a track)
 cr1tify pause | next | prev
 cr1tify queue [add <track>]         show the queue, or append a track (cannot be undone via the API)
 cr1tify playlist <uri|url|id>       tracks of a playlist you own or collaborate on
@@ -58,14 +58,14 @@ Playback commands need an active Spotify device (open Spotify on your PC or phon
 cargo run -- tui
 ```
 
-Tabs: Playing, Playlists, Liked, Queue, Search. The bar at the bottom always shows the current track, progress, volume, shuffle and repeat.
+Tabs: Playing, Playlists, Albums, Liked, Artists, Queue, Search. The bar at the bottom always shows the current track, progress, volume, shuffle and repeat.
 
 | Key | Action |
 | --- | --- |
-| `1`-`5`, `Tab`, `Shift+Tab` | switch tab |
+| `1`-`7`, `Tab`, `Shift+Tab` | switch tab |
 | `j` / `k`, arrows, `PgUp`, `PgDn`, `Home`, `End` | move in a list |
-| `Enter` | open a playlist, or play the selected track (in a playlist it plays the playlist from there) |
-| `Esc` / `Backspace` | leave an opened playlist |
+| `Enter` | open a playlist or album, or play the selected track (inside a playlist or album it plays that context from there); on an artist it plays the artist |
+| `Esc` / `Backspace` | leave an opened playlist or album |
 | `space` | play / pause |
 | `n` / `p` | next / previous |
 | `+` / `-` | volume up / down by 5 |
@@ -76,7 +76,7 @@ Tabs: Playing, Playlists, Liked, Queue, Search. The bar at the bottom always sho
 | `/` | search tracks, `Enter` runs it |
 | `q`, `Ctrl+C` | quit |
 
-Long lists (Liked Songs, playlists) load the next page of 50 when you scroll near the end.
+Long lists (Liked Songs, albums, artists, playlist and album tracks) load the next page of 50 when you scroll near the end.
 
 ## Library
 

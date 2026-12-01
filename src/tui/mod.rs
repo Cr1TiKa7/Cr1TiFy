@@ -20,7 +20,7 @@ use crate::{
     error::Result,
     models::{SearchType, Track},
 };
-use app::{Action, App, Msg};
+use app::{Action, App, Msg, Tab};
 
 const REDRAW_EVERY: Duration = Duration::from_millis(250);
 /// Playback is re-read from Spotify every this many redraws.
@@ -144,7 +144,8 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
             let (total, next_offset) = (page.total, next_offset(offset, page.next.is_some(), page.total));
             // Unavailable entries have no track and are skipped.
             let tracks: Vec<Track> = page.items.into_iter().filter_map(|i| i.item).collect();
-            return Ok(Some(Msg::PlaylistTracks {
+            return Ok(Some(Msg::DetailTracks {
+                tab: Tab::Playlists,
                 name,
                 uri,
                 tracks,
@@ -152,6 +153,31 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
                 offset: next_offset,
                 append: offset > 0,
             }));
+        }
+        Action::LoadAlbums { offset } => {
+            let page = client.saved_albums(PAGE, offset).await?;
+            let (total, next) = (page.total, next_offset(offset, page.next.is_some(), page.total));
+            let albums = page.items.into_iter().map(|s| s.album).collect();
+            return Ok(Some(Msg::Albums { albums, total, offset: next, append: offset > 0 }));
+        }
+        Action::LoadAlbum { id, name, uri, offset } => {
+            let page = client.album_tracks(&id, PAGE, offset).await?;
+            let (total, next) = (page.total, next_offset(offset, page.next.is_some(), page.total));
+            return Ok(Some(Msg::DetailTracks {
+                tab: Tab::Albums,
+                name,
+                uri,
+                tracks: page.items,
+                total,
+                offset: next,
+                append: offset > 0,
+            }));
+        }
+        Action::LoadArtists { after } => {
+            let append = after.is_some();
+            let page = client.followed_artists(PAGE, after.as_deref()).await?;
+            let next = page.next_cursor().map(str::to_owned);
+            return Ok(Some(Msg::Artists { total: page.total, artists: page.items, next, append }));
         }
         Action::LoadLiked { offset } => {
             let page = client.saved_tracks(PAGE, offset).await?;

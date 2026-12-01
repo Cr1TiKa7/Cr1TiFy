@@ -147,6 +147,9 @@ enum Command {
     /// Resume playback, or play track URIs or an album/artist/playlist URI
     Play {
         uris: Vec<String>,
+        /// With an album or playlist URI: start at this track (URI, URL or ID)
+        #[arg(long)]
+        from: Option<String>,
         #[arg(long)]
         device: Option<String>,
     },
@@ -528,13 +531,28 @@ async fn authed(client: &Client, command: Command) -> Result<()> {
                 println!("{active} {:<30} {:<12} {}", d.name, d.kind, d.id.as_deref().unwrap_or("-"));
             }
         }
-        Command::Play { uris, device } => {
+        Command::Play { uris, from, device } => {
+            let from = from
+                .map(|t| {
+                    spotify_uri(&t, "track")
+                        .ok_or_else(|| Error::InvalidInput(format!("`{t}` is not a track URI, URL or ID")))
+                })
+                .transpose()?;
             let target = if uris.is_empty() {
                 PlayTarget::Resume
             } else if uris.iter().all(|u| u.starts_with("spotify:track:")) {
+                if from.is_some() {
+                    return Err(Error::InvalidInput(
+                        "--from only works with an album or playlist URI".into(),
+                    ));
+                }
                 PlayTarget::Uris(uris)
             } else if uris.len() == 1 {
-                PlayTarget::Context(uris.into_iter().next().unwrap())
+                let context_uri = uris.into_iter().next().unwrap();
+                match from {
+                    Some(track_uri) => PlayTarget::ContextAt { context_uri, track_uri },
+                    None => PlayTarget::Context(context_uri),
+                }
             } else {
                 return Err(Error::InvalidInput(
                     "pass track URIs, or exactly one album/artist/playlist URI".into(),
