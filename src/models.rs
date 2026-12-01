@@ -296,6 +296,26 @@ impl std::str::FromStr for RepeatMode {
     }
 }
 
+/// Finds a device by exact ID, exact name or a unique part of its name (case-insensitive).
+pub fn pick_device<'a>(devices: &'a [Device], query: &str) -> std::result::Result<&'a Device, String> {
+    let q = query.trim().to_lowercase();
+    if let Some(d) = devices.iter().find(|d| d.id.as_deref() == Some(query.trim())) {
+        return Ok(d);
+    }
+    if let Some(d) = devices.iter().find(|d| d.name.to_lowercase() == q) {
+        return Ok(d);
+    }
+    let matches: Vec<&Device> = devices.iter().filter(|d| d.name.to_lowercase().contains(&q)).collect();
+    match matches.as_slice() {
+        [one] => Ok(one),
+        [] => Err(format!("no device matches `{query}`, see `cr1tify devices`")),
+        many => Err(format!(
+            "`{query}` matches several devices ({}), be more specific",
+            many.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
 /// Formats milliseconds as `m:ss`.
 pub fn format_duration(ms: u64) -> String {
     let secs = ms / 1000;
@@ -449,6 +469,26 @@ mod tests {
         assert_eq!(q.queue.len(), 1);
         let empty: Queue = serde_json::from_str(r#"{"currently_playing":null,"queue":[]}"#).unwrap();
         assert!(empty.currently_playing.is_none());
+    }
+
+    #[test]
+    fn picks_devices_by_id_or_name() {
+        let dev = |id: &str, name: &str| Device {
+            id: Some(id.into()),
+            name: name.into(),
+            kind: "Computer".into(),
+            is_active: false,
+            volume_percent: None,
+        };
+        let list = vec![dev("id1", "PKORDAS"), dev("id2", "PC-PK"), dev("id3", "Pascals Echo Dot")];
+        assert_eq!(pick_device(&list, "id2").unwrap().name, "PC-PK");
+        assert_eq!(pick_device(&list, "pkordas").unwrap().id.as_deref(), Some("id1"));
+        assert_eq!(pick_device(&list, "echo").unwrap().id.as_deref(), Some("id3"));
+        assert!(pick_device(&list, "p").unwrap_err().contains("several"));
+        assert!(pick_device(&list, "phone").unwrap_err().contains("no device"));
+        // An exact name wins even if it is also part of another name.
+        let list = vec![dev("a", "PC"), dev("b", "PC-PK")];
+        assert_eq!(pick_device(&list, "PC").unwrap().id.as_deref(), Some("a"));
     }
 
     #[test]

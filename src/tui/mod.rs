@@ -190,6 +190,13 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
                 append: offset > 0,
             }));
         }
+        Action::LoadDevices => return Ok(Some(Msg::Devices(client.devices().await?))),
+        Action::Transfer { id, name } => {
+            // Keep playing if something was playing, the device list may show the old state.
+            let was_playing = client.playback_state().await?.is_some_and(|s| s.is_playing);
+            client.transfer_playback(&id, was_playing).await?;
+            return Ok(Some(Msg::Notice(format!("Playback moved to {name}"))));
+        }
         Action::AddToQueue(uri) => {
             client.add_to_queue(&uri, None).await?;
             return Ok(Some(Msg::Notice("Added to the queue".into())));

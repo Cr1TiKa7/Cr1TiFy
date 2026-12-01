@@ -5,10 +5,10 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph, Tabs, Wrap},
+    widgets::{Block, Borders, Clear, Gauge, List, ListItem, ListState, Paragraph, Tabs, Wrap},
 };
 
-use super::app::{App, Tab};
+use super::app::{App, DevicePicker, Tab};
 use crate::models::{Track, format_duration};
 
 const ACCENT: Color = Color::Green;
@@ -36,6 +36,32 @@ pub fn render(frame: &mut Frame, app: &App) {
     }
     render_now_playing(frame, app, now);
     render_help(frame, app, help);
+    if let Some(picker) = &app.picker {
+        render_picker(frame, picker, body);
+    }
+}
+
+fn render_picker(frame: &mut Frame, picker: &DevicePicker, area: Rect) {
+    let width = area.width.clamp(1, 60);
+    let height = (picker.devices.len() as u16 + 2).clamp(3, area.height.max(3));
+    let popup = Rect {
+        x: area.x + (area.width.saturating_sub(width)) / 2,
+        y: area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height: height.min(area.height),
+    };
+    let items = picker
+        .devices
+        .iter()
+        .map(|d| {
+            let mark = if d.is_active { "* " } else { "  " };
+            ListItem::new(format!("{mark}{} ({})", d.name, d.kind))
+        })
+        .collect();
+    frame.render_widget(Clear, popup);
+    let mut state = ListState::default().with_selected(Some(picker.selected));
+    let list = list_widget(items, " Devices (Enter to switch, Esc to close) ".into());
+    frame.render_stateful_widget(list, popup, &mut state);
 }
 
 fn render_tabs(frame: &mut Frame, app: &App, area: Rect) {
@@ -256,7 +282,7 @@ fn render_help(frame: &mut Frame, app: &App, area: Rect) {
         Line::from("Type to search, Enter run, Esc cancel".dim())
     } else {
         Line::from(
-            "space play/pause  n/p skip  +/- vol  </> seek  s shuffle  r repeat  a queue  f/u like/unlike  / search  q quit"
+            "space play/pause  n/p skip  +/- vol  </> seek  s shuffle  r repeat  a queue  f/u like/unlike  d device  / search  q quit"
                 .dim(),
         )
     };
@@ -379,6 +405,34 @@ mod tests {
         let out = draw(&app, 100, 24);
         assert!(out.contains("Starfire (Esc to go back)"), "{out}");
         assert!(out.contains("> Intro"));
+    }
+
+    #[test]
+    fn device_picker_is_drawn_on_top() {
+        let mut app = App::new();
+        app.apply(Msg::Devices(vec![
+            crate::models::Device {
+                id: Some("a".into()),
+                name: "PKORDAS".into(),
+                kind: "Computer".into(),
+                is_active: true,
+                volume_percent: None,
+            },
+            crate::models::Device {
+                id: Some("b".into()),
+                name: "Echo Dot".into(),
+                kind: "Speaker".into(),
+                is_active: false,
+                volume_percent: None,
+            },
+        ]));
+        let out = draw(&app, 100, 24);
+        assert!(out.contains("Devices"), "{out}");
+        assert!(out.contains("> * PKORDAS (Computer)"), "{out}");
+        assert!(out.contains("Echo Dot (Speaker)"));
+        // Also on a tiny screen.
+        draw(&app, 10, 5);
+        draw(&app, 1, 1);
     }
 
     #[test]

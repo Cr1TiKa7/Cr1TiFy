@@ -25,6 +25,7 @@ cr1tify search "daft punk" -t track search (track, album, artist, playlist)
 cr1tify playlists                   your playlists
 cr1tify status                      what is playing now
 cr1tify devices                     playback devices
+cr1tify transfer <device>           move playback to a device (ID or part of its name)
 cr1tify play [URI...] [--from TRACK] [--device ID]   resume, play tracks, or play an album/artist/playlist URI (--from starts it at a track)
 cr1tify pause | next | prev
 cr1tify queue [add <track>]         show the queue, or append a track (cannot be undone via the API)
@@ -71,6 +72,7 @@ Tabs: Playing, Playlists, Albums, Liked, Artists, Queue, Search. The bar at the 
 | `+` / `-` | volume up / down by 5 |
 | `Left` / `Right` (or `h` / `l`) | seek back / forward 10 seconds |
 | `s` / `r` | toggle shuffle / cycle repeat |
+| `d` | pick a playback device (popup, `Enter` switches) |
 | `a` | add the selected track (or the playing one) to the queue |
 | `f` / `u` | like / unlike the selected track (or the playing one) |
 | `/` | search tracks, `Enter` runs it |

@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use cr1tify::{
     Client, Error, PlayTarget, Result, SearchType, SessionStore,
     auth::{self, DEFAULT_REDIRECT_URI, DEFAULT_SCOPES},
-    models::{RepeatMode, format_duration, parse_position, parse_spotify_id, spotify_uri},
+    models::{self, RepeatMode, format_duration, parse_position, parse_spotify_id, spotify_uri},
 };
 
 #[derive(Parser)]
@@ -144,6 +144,13 @@ enum Command {
     Status,
     /// List available playback devices
     Devices,
+    /// Move playback to another device (ID or name, see `devices`)
+    Transfer {
+        device: String,
+        /// Start playing on the new device even if playback was paused (playing music always continues)
+        #[arg(long)]
+        play: bool,
+    },
     /// Resume playback, or play track URIs or an album/artist/playlist URI
     Play {
         uris: Vec<String>,
@@ -530,6 +537,18 @@ async fn authed(client: &Client, command: Command) -> Result<()> {
                 let active = if d.is_active { "*" } else { " " };
                 println!("{active} {:<30} {:<12} {}", d.name, d.kind, d.id.as_deref().unwrap_or("-"));
             }
+        }
+        Command::Transfer { device, play } => {
+            let devices = client.devices().await?;
+            let target = models::pick_device(&devices, &device).map_err(Error::InvalidInput)?;
+            let id = target
+                .id
+                .as_deref()
+                .ok_or_else(|| Error::InvalidInput(format!("`{}` has no device ID and cannot be controlled", target.name)))?;
+            // Spotify pauses on transfer when `play` is false, so keep playing if music was playing.
+            let play = play || client.playback_state().await?.is_some_and(|s| s.is_playing);
+            client.transfer_playback(id, play).await?;
+            println!("Playback moved to {}", target.name);
         }
         Command::Play { uris, from, device } => {
             let from = from

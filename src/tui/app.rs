@@ -7,7 +7,7 @@ use std::time::Instant;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::models::{
-    Album, Artist, PlayTarget, PlaybackState, Playlist, Queue, RepeatMode, Track,
+    Album, Artist, Device, PlayTarget, PlaybackState, Playlist, Queue, RepeatMode, Track,
 };
 
 const SEEK_STEP_MS: u64 = 10_000;
@@ -83,6 +83,9 @@ pub enum Action {
     AddToQueue(String),
     Like(String),
     Unlike(String),
+    LoadDevices,
+    /// Moves playback to the device with this ID.
+    Transfer { id: String, name: String },
 }
 
 impl Action {
@@ -98,6 +101,7 @@ impl Action {
                 | Action::Seek(_)
                 | Action::SetShuffle(_)
                 | Action::SetRepeat(_)
+                | Action::Transfer { .. }
         )
     }
 }
@@ -126,6 +130,8 @@ pub enum Msg {
     Artists { artists: Vec<Artist>, total: u32, next: Option<String>, append: bool },
     Queue(Queue),
     SearchResults(Vec<Track>),
+    /// The list of playback devices; opens the device picker.
+    Devices(Vec<Device>),
     Notice(String),
     Error(String),
 }
@@ -154,6 +160,13 @@ impl DetailView {
             Action::LoadPlaylist { id, name, uri, offset }
         })
     }
+}
+
+/// The popup for choosing a playback device.
+#[derive(Debug, Clone)]
+pub struct DevicePicker {
+    pub devices: Vec<Device>,
+    pub selected: usize,
 }
 
 /// A message for the status line.
@@ -187,6 +200,7 @@ pub struct App {
     pub selected: [usize; Tab::ALL.len()],
     /// Selection inside an opened playlist or album.
     pub view_selected: usize,
+    pub picker: Option<DevicePicker>,
     pub status: Option<Status>,
     pub quit: bool,
 }
@@ -221,6 +235,7 @@ impl App {
             search_results: Vec::new(),
             selected: [0; Tab::ALL.len()],
             view_selected: 0,
+            picker: None,
             status: None,
             quit: false,
         }
@@ -349,6 +364,9 @@ impl App {
         if self.search_editing {
             return self.handle_search_key(key);
         }
+        if self.picker.is_some() {
+            return self.handle_picker_key(key);
+        }
         self.status = None;
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.quit = true;
@@ -378,6 +396,7 @@ impl App {
             KeyCode::PageDown => return self.move_and_load(PAGE_STEP as isize),
             KeyCode::Home => return self.move_and_load(isize::MIN / 2),
             KeyCode::End => return self.move_and_load(isize::MAX / 2),
+            KeyCode::Char('d') => return vec![Action::LoadDevices],
             KeyCode::Char('a') => return self.with_target(|t| Action::AddToQueue(t.uri.clone())),
             KeyCode::Char('f') => return self.with_target(|t| Action::Like(t.uri.clone())),
             KeyCode::Char('u') => return self.unlike_target(),
@@ -472,6 +491,35 @@ impl App {
             }
         }
         actions
+    }
+
+    fn handle_picker_key(&mut self, key: KeyEvent) -> Vec<Action> {
+        let Some(picker) = &mut self.picker else {
+            return Vec::new();
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('d') => self.picker = None,
+            KeyCode::Up | KeyCode::Char('k') => picker.selected = picker.selected.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => {
+                picker.selected = (picker.selected + 1).min(picker.devices.len().saturating_sub(1));
+            }
+            KeyCode::Enter => {
+                let chosen = picker.devices.get(picker.selected).cloned();
+                self.picker = None;
+                match chosen {
+                    Some(Device { id: Some(id), name, .. }) => return vec![Action::Transfer { id, name }],
+                    Some(d) => {
+                        self.status = Some(Status {
+                            text: format!("{} cannot be controlled (no device ID)", d.name),
+                            error: true,
+                        });
+                    }
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
     }
 
     fn handle_search_key(&mut self, key: KeyEvent) -> Vec<Action> {
@@ -684,6 +732,17 @@ impl App {
             Msg::SearchResults(tracks) => {
                 self.search_results = tracks;
                 self.selected[Tab::Search.index()] = 0;
+            }
+            Msg::Devices(devices) => {
+                if devices.is_empty() {
+                    self.status = Some(Status {
+                        text: "No devices found, open Spotify on a device first".into(),
+                        error: true,
+                    });
+                } else {
+                    let selected = devices.iter().position(|d| d.is_active).unwrap_or(0);
+                    self.picker = Some(DevicePicker { devices, selected });
+                }
             }
             Msg::Notice(text) => self.status = Some(Status { text, error: false }),
             Msg::Error(text) => {
@@ -1204,5 +1263,54 @@ mod tests {
         // Artists are not tracks.
         assert!(app.handle_key(key('f')).is_empty());
         assert!(app.status.as_ref().is_some_and(|s| s.error));
+    }
+
+    fn device(id: Option<&str>, name: &str, active: bool) -> Device {
+        Device {
+            id: id.map(str::to_owned),
+            name: name.into(),
+            kind: "Computer".into(),
+            is_active: active,
+            volume_percent: Some(10),
+        }
+    }
+
+    #[test]
+    fn device_picker_selects_and_transfers() {
+        let mut app = App::new();
+        assert_eq!(app.handle_key(key('d')), vec![Action::LoadDevices]);
+        app.apply(Msg::Devices(vec![device(Some("a"), "PC-PK", false), device(Some("b"), "PKORDAS", true)]));
+        // The active device is preselected.
+        assert_eq!(app.picker.as_ref().unwrap().selected, 1);
+        // Playback keys are ignored while the picker is open.
+        assert!(app.handle_key(key('n')).is_empty());
+        app.handle_key(key('k'));
+        assert_eq!(
+            app.handle_key(code(KeyCode::Enter)),
+            vec![Action::Transfer { id: "a".into(), name: "PC-PK".into() }]
+        );
+        assert!(app.picker.is_none());
+        assert!(Action::Transfer { id: "a".into(), name: "x".into() }.changes_playback());
+    }
+
+    #[test]
+    fn device_picker_cancel_empty_list_and_missing_id() {
+        let mut app = App::new();
+        app.apply(Msg::Devices(Vec::new()));
+        assert!(app.picker.is_none());
+        assert!(app.status.as_ref().is_some_and(|s| s.error));
+
+        app.apply(Msg::Devices(vec![device(None, "Restricted", false)]));
+        assert!(app.handle_key(code(KeyCode::Enter)).is_empty());
+        assert!(app.status.as_ref().unwrap().text.contains("cannot be controlled"));
+
+        app.apply(Msg::Devices(vec![device(Some("a"), "PC", false)]));
+        app.handle_key(code(KeyCode::Esc));
+        assert!(app.picker.is_none());
+        // 'q' closes the picker instead of quitting.
+        app.apply(Msg::Devices(vec![device(Some("a"), "PC", false)]));
+        app.handle_key(key('q'));
+        assert!(app.picker.is_none());
+        assert!(!app.quit);
     }
 }

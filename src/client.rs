@@ -385,6 +385,19 @@ impl Client {
         Ok(body.devices)
     }
 
+    /// Moves playback to another device. `play` starts playback there, otherwise the
+    /// current play/pause state is kept.
+    pub async fn transfer_playback(&self, device_id: &str, play: bool) -> Result<()> {
+        self.send(
+            Method::PUT,
+            "/me/player",
+            &[],
+            Some(json!({ "device_ids": [device_id], "play": play })),
+        )
+        .await
+        .map(drop)
+    }
+
     pub async fn play(&self, target: PlayTarget, device_id: Option<&str>) -> Result<()> {
         let body = match target {
             PlayTarget::Resume => None,

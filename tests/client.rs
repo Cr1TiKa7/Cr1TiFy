@@ -283,6 +283,16 @@ async fn play_context_at_a_track_sends_an_offset() {
 }
 
 #[tokio::test]
+async fn transfer_playback_sends_device_ids() {
+    let (base, seen) = mock_server(vec![(204, "")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    client.transfer_playback("dev9", true).await.unwrap();
+    let req = seen.lock().unwrap()[0].clone();
+    assert!(req.starts_with("PUT /me/player "));
+    assert!(req.contains(r#""device_ids":["dev9"]"#) && req.contains(r#""play":true"#));
+}
+
+#[tokio::test]
 async fn play_uris_sends_json_body_and_device() {
     let (base, seen) = mock_server(vec![(204, "")]).await;
     let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
