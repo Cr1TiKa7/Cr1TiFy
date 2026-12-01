@@ -235,6 +235,26 @@ async fn albums_and_followed_artists_use_the_right_endpoints() {
 }
 
 #[tokio::test]
+async fn playlist_move_and_update_build_the_right_requests() {
+    let (base, seen) = mock_server(vec![(200, ""), (200, ""), (200, ""), (200, "")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+
+    client.playlist_move("p", 4, 1).await.unwrap(); // up
+    client.playlist_move("p", 1, 4).await.unwrap(); // down
+    client.playlist_move("p", 2, 2).await.unwrap(); // no-op, no request
+    client.update_playlist("p", Some("New"), None, Some(true)).await.unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(seen[0].starts_with("PUT /playlists/p/items "));
+    assert!(seen[0].contains(r#""range_start":4"#) && seen[0].contains(r#""insert_before":1"#));
+    assert!(seen[1].contains(r#""range_start":1"#) && seen[1].contains(r#""insert_before":5"#));
+    assert!(seen[2].starts_with("PUT /playlists/p "));
+    assert!(seen[2].contains(r#""name":"New""#) && seen[2].contains(r#""public":true"#));
+    assert!(!seen[2].contains("description"));
+}
+
+#[tokio::test]
 async fn insufficient_scope_hints_at_relogin() {
     let (base, _) = mock_server(vec![(403, r#"{"error":{"status":403,"message":"Insufficient client scope"}}"#)]).await;
     let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));

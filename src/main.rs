@@ -57,6 +57,25 @@ enum Command {
         #[arg(long)]
         description: Option<String>,
     },
+    /// Move a track inside a playlist you own (positions start at 1, as shown by `playlist`)
+    PlaylistMove {
+        playlist: String,
+        /// Current position of the track
+        from: u32,
+        /// Position it should have afterwards
+        to: u32,
+    },
+    /// Change the name, description or visibility of a playlist you own
+    PlaylistEdit {
+        playlist: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        /// true or false
+        #[arg(long)]
+        public: Option<bool>,
+    },
     /// Remove a playlist from your library (others who follow it keep it)
     PlaylistDelete { playlist: String },
     /// Add tracks (URI, URL or ID) to a playlist you own
@@ -314,6 +333,31 @@ async fn authed(client: &Client, command: Command) -> Result<()> {
         } => {
             let p = client.create_playlist(&name, public, description.as_deref()).await?;
             println!("Created {} ({})", p.name, p.uri);
+        }
+        Command::PlaylistMove { playlist, from, to } => {
+            if from == 0 || to == 0 {
+                return Err(Error::InvalidInput("positions start at 1".into()));
+            }
+            let id = playlist_id(&playlist)?;
+            client.playlist_move(&id, from - 1, to - 1).await?;
+            println!("Moved track {from} to position {to}");
+        }
+        Command::PlaylistEdit {
+            playlist,
+            name,
+            description,
+            public,
+        } => {
+            if name.is_none() && description.is_none() && public.is_none() {
+                return Err(Error::InvalidInput(
+                    "nothing to change, pass --name, --description or --public".into(),
+                ));
+            }
+            let id = playlist_id(&playlist)?;
+            client
+                .update_playlist(&id, name.as_deref(), description.as_deref(), public)
+                .await?;
+            println!("Updated playlist {id}");
         }
         Command::PlaylistDelete { playlist } => {
             let id = playlist_id(&playlist)?;

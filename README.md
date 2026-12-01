@@ -38,6 +38,8 @@ cr1tify follow|unfollow <artist...>
 cr1tify like|unlike [track...]      add/remove Liked Songs, no argument means the current track
 cr1tify playlist-create <name> [--public] [--description TEXT]
 cr1tify playlist-add|playlist-remove <playlist> <track...>
+cr1tify playlist-move <playlist> <from> <to>   positions start at 1
+cr1tify playlist-edit <playlist> [--name X] [--description X] [--public true|false]
 cr1tify playlist-delete <playlist>  removes it from your library
 cr1tify volume 40                   0 to 100
 cr1tify seek 1:30                   seconds, m:ss or h:mm:ss
@@ -97,4 +99,3 @@ cargo clippy --all-targets
 
 ## Roadmap
 
-- Playlist reordering

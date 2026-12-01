@@ -281,6 +281,52 @@ impl Client {
         Ok(())
     }
 
+    /// Moves one entry within a playlist. Both positions are 0-based; `to` is the
+    /// position the entry has afterwards.
+    pub async fn playlist_move(&self, playlist_id: &str, from: u32, to: u32) -> Result<()> {
+        if from == to {
+            return Ok(());
+        }
+        // `insert_before` counts positions before the move, so moving down needs one more.
+        let insert_before = if to > from { to + 1 } else { to };
+        self.send(
+            Method::PUT,
+            &format!("/playlists/{playlist_id}/items"),
+            &[],
+            Some(json!({ "range_start": from, "insert_before": insert_before, "range_length": 1 })),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Changes name, description or visibility of a playlist you own. `None` leaves a field as it is.
+    pub async fn update_playlist(
+        &self,
+        playlist_id: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+        public: Option<bool>,
+    ) -> Result<()> {
+        let mut body = serde_json::Map::new();
+        if let Some(n) = name {
+            body.insert("name".into(), json!(n));
+        }
+        if let Some(d) = description {
+            body.insert("description".into(), json!(d));
+        }
+        if let Some(p) = public {
+            body.insert("public".into(), json!(p));
+        }
+        self.send(
+            Method::PUT,
+            &format!("/playlists/{playlist_id}"),
+            &[],
+            Some(serde_json::Value::Object(body)),
+        )
+        .await
+        .map(drop)
+    }
+
     /// Removes all occurrences of the given tracks from a playlist.
     pub async fn playlist_remove(&self, playlist_id: &str, uris: &[String]) -> Result<()> {
         for chunk in uris.chunks(PLAYLIST_CHUNK) {
