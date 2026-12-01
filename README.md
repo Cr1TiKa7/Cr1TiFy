@@ -45,6 +45,30 @@ If a new version asks for more permissions (for example `like` needs `user-libra
 
 Playback commands need an active Spotify device (open Spotify on your PC or phone) and Spotify Premium.
 
+## Terminal UI
+
+```powershell
+cargo run -- tui
+```
+
+Tabs: Playing, Playlists, Liked, Queue, Search. The bar at the bottom always shows the current track, progress, volume, shuffle and repeat.
+
+| Key | Action |
+| --- | --- |
+| `1`-`5`, `Tab`, `Shift+Tab` | switch tab |
+| `j` / `k`, arrows, `PgUp`, `PgDn`, `Home`, `End` | move in a list |
+| `Enter` | open a playlist, or play the selected track (in a playlist it plays the playlist from there) |
+| `Esc` / `Backspace` | leave an opened playlist |
+| `space` | play / pause |
+| `n` / `p` | next / previous |
+| `+` / `-` | volume up / down by 5 |
+| `Left` / `Right` (or `h` / `l`) | seek back / forward 10 seconds |
+| `s` / `r` | toggle shuffle / cycle repeat |
+| `/` | search tracks, `Enter` runs it |
+| `q`, `Ctrl+C` | quit |
+
+Liked Songs shows the first 200 tracks and a playlist the first 300.
+
 ## Library
 
 ```rust
@@ -67,4 +91,4 @@ cargo clippy --all-targets
 ## Roadmap
 
 - Albums and artists in the library, playlist reordering
-- A TUI
+- Paging through long lists in the TUI, queue and like actions from the TUI

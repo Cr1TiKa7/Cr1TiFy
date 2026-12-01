@@ -14,6 +14,7 @@ pub mod auth;
 pub mod client;
 pub mod error;
 pub mod models;
+pub mod tui;
 
 pub use auth::{Session, SessionStore};
 pub use client::Client;

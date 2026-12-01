@@ -314,6 +314,10 @@ impl Client {
             PlayTarget::Resume => None,
             PlayTarget::Uris(uris) => Some(json!({ "uris": uris })),
             PlayTarget::Context(uri) => Some(json!({ "context_uri": uri })),
+            PlayTarget::ContextAt {
+                context_uri,
+                track_uri,
+            } => Some(json!({ "context_uri": context_uri, "offset": { "uri": track_uri } })),
         };
         self.send(Method::PUT, "/me/player/play", &device_query(device_id), body)
             .await

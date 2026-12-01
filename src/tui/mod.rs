@@ -1,0 +1,189 @@
+//! A terminal UI for the client, built with ratatui.
+//!
+//! `app` holds the state and key handling, `ui` draws it, and this module runs
+//! the event loop: keys go to the app, the actions it returns are executed
+//! against the API in background tasks, and their results come back as messages.
+
+pub mod app;
+pub mod ui;
+
+use std::{sync::Arc, time::Duration};
+
+use ratatui::{
+    DefaultTerminal,
+    crossterm::event::{self, Event, KeyEventKind},
+};
+use tokio::{sync::mpsc, time};
+
+use crate::{
+    client::Client,
+    error::Result,
+    models::{SearchType, Track},
+};
+use app::{Action, App, Msg};
+
+const REDRAW_EVERY: Duration = Duration::from_millis(250);
+/// Playback is re-read from Spotify every this many redraws.
+const POLL_EVERY_TICKS: u32 = 12;
+/// Spotify needs a moment before the state reflects a command.
+const REFRESH_DELAY: Duration = Duration::from_millis(400);
+const PAGE: u32 = 50;
+const MAX_LIKED: u32 = 200;
+const MAX_PLAYLIST_TRACKS: u32 = 300;
+
+/// Runs the UI until the user quits. Restores the terminal on the way out, also on errors.
+pub async fn run(client: Client) -> Result<()> {
+    let mut terminal = ratatui::init();
+    let result = event_loop(&mut terminal, Arc::new(client)).await;
+    ratatui::restore();
+    result
+}
+
+async fn event_loop(terminal: &mut DefaultTerminal, client: Arc<Client>) -> Result<()> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
+    spawn_input_thread(tx.clone());
+    spawn_playback_poll(client.clone(), tx.clone(), Duration::ZERO);
+
+    let mut app = App::new();
+    let mut ticker = time::interval(REDRAW_EVERY);
+    let mut ticks = 0u32;
+
+    while !app.quit {
+        terminal.draw(|f| ui::render(f, &app))?;
+        tokio::select! {
+            Some(msg) = rx.recv() => match msg {
+                Msg::Key(key) => {
+                    for action in app.handle_key(key) {
+                        dispatch(client.clone(), tx.clone(), action);
+                    }
+                }
+                other => app.apply(other),
+            },
+            _ = ticker.tick() => {
+                ticks += 1;
+                if ticks.is_multiple_of(POLL_EVERY_TICKS) {
+                    spawn_playback_poll(client.clone(), tx.clone(), Duration::ZERO);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads terminal events on a plain thread and forwards key presses.
+/// It ends by itself once the receiver is gone.
+fn spawn_input_thread(tx: mpsc::UnboundedSender<Msg>) {
+    std::thread::spawn(move || {
+        loop {
+            match event::poll(Duration::from_millis(100)) {
+                Ok(true) => {
+                    if let Ok(Event::Key(key)) = event::read()
+                        && key.kind == KeyEventKind::Press
+                        && tx.send(Msg::Key(key)).is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(false) => {
+                    if tx.is_closed() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+fn spawn_playback_poll(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, delay: Duration) {
+    tokio::spawn(async move {
+        if !delay.is_zero() {
+            time::sleep(delay).await;
+        }
+        let msg = match client.playback_state().await {
+            Ok(state) => Msg::Playback(state),
+            Err(e) => Msg::Error(short_error(&e)),
+        };
+        let _ = tx.send(msg);
+    });
+}
+
+fn dispatch(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, action: Action) {
+    tokio::spawn(async move {
+        let refresh = action.changes_playback();
+        match execute(&client, action).await {
+            Ok(Some(msg)) => {
+                let _ = tx.send(msg);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let _ = tx.send(Msg::Error(short_error(&e)));
+            }
+        }
+        if refresh {
+            spawn_playback_poll(client, tx, REFRESH_DELAY);
+        }
+    });
+}
+
+/// Performs one action. Loads return the data as a message, commands return nothing.
+async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
+    match action {
+        Action::Play(target) => client.play(target, None).await?,
+        Action::Pause => client.pause(None).await?,
+        Action::Next => client.next(None).await?,
+        Action::Previous => client.previous(None).await?,
+        Action::SetVolume(v) => client.set_volume(v, None).await?,
+        Action::Seek(ms) => client.seek(ms, None).await?,
+        Action::SetShuffle(on) => client.set_shuffle(on, None).await?,
+        Action::SetRepeat(mode) => client.set_repeat(mode, None).await?,
+        Action::LoadPlaylists => {
+            let page = client.my_playlists(PAGE, 0).await?;
+            return Ok(Some(Msg::Playlists(page.items)));
+        }
+        Action::LoadPlaylist { id, name, uri } => {
+            let mut tracks: Vec<Track> = Vec::new();
+            // Entries without a track are skipped, so page by raw entries, not by tracks.
+            let mut offset = 0u32;
+            loop {
+                let page = client.playlist_items(&id, PAGE, offset).await?;
+                let got = page.items.len() as u32;
+                offset += got;
+                tracks.extend(page.items.into_iter().filter_map(|i| i.item));
+                if got == 0 || page.next.is_none() || offset >= MAX_PLAYLIST_TRACKS {
+                    break;
+                }
+            }
+            return Ok(Some(Msg::PlaylistTracks { name, uri, tracks }));
+        }
+        Action::LoadLiked => {
+            let mut tracks: Vec<Track> = Vec::new();
+            let total;
+            loop {
+                let page = client.saved_tracks(PAGE, tracks.len() as u32).await?;
+                let (got, next) = (page.items.len(), page.next.is_some());
+                let page_total = page.total;
+                tracks.extend(page.items.into_iter().map(|s| s.track));
+                if got == 0 || !next || tracks.len() as u32 >= MAX_LIKED {
+                    total = page_total;
+                    break;
+                }
+            }
+            return Ok(Some(Msg::Liked { tracks, total }));
+        }
+        Action::LoadQueue => return Ok(Some(Msg::Queue(client.queue().await?))),
+        Action::Search(query) => {
+            let res = client.search(&query, &[SearchType::Track], 10).await?;
+            let tracks = res.tracks.map(|p| p.items).unwrap_or_default();
+            return Ok(Some(Msg::SearchResults(tracks)));
+        }
+    }
+    Ok(None)
+}
+
+/// One line, so a long HTML error body cannot wreck the layout.
+fn short_error(e: &crate::error::Error) -> String {
+    let text = e.to_string();
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("error");
+    line.chars().take(200).collect()
+}

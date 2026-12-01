@@ -25,6 +25,8 @@ enum Command {
     },
     /// Delete the saved session
     Logout,
+    /// Open the interactive terminal UI
+    Tui,
     /// Show the logged in user
     Whoami,
     /// Search for tracks, albums, artists or playlists
@@ -172,6 +174,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Command::Tui => cr1tify::tui::run(Client::from_default_store()?).await,
         command => {
             let client = Client::from_default_store()?;
             authed(&client, command).await
@@ -404,7 +407,7 @@ async fn authed(client: &Client, command: Command) -> Result<()> {
                 .await?
         }
         Command::Repeat { mode, device } => client.set_repeat(mode, device.as_deref()).await?,
-        Command::Login { .. } | Command::Logout => unreachable!("handled in run"),
+        Command::Login { .. } | Command::Logout | Command::Tui => unreachable!("handled in run"),
     }
     Ok(())
 }

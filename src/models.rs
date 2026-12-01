@@ -211,7 +211,7 @@ impl SearchType {
 }
 
 /// What `Client::play` should start.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlayTarget {
     /// Resume the current playback.
     Resume,
@@ -219,6 +219,11 @@ pub enum PlayTarget {
     Uris(Vec<String>),
     /// Play an album, artist or playlist URI.
     Context(String),
+    /// Play an album or playlist starting at one of its tracks.
+    ContextAt {
+        context_uri: String,
+        track_uri: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
