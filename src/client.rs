@@ -20,6 +20,9 @@ use crate::{
 pub const API_BASE: &str = "https://api.spotify.com/v1";
 /// Refresh the access token this many seconds before it actually expires.
 const REFRESH_MARGIN_SECS: u64 = 60;
+/// Spotify accepts at most 40 URIs per library call and 100 per playlist call.
+const LIBRARY_CHUNK: usize = 40;
+const PLAYLIST_CHUNK: usize = 100;
 
 pub struct Client {
     http: reqwest::Client,
@@ -181,6 +184,86 @@ impl Client {
             &[("limit", limit.to_string()), ("offset", offset.to_string())],
         )
         .await
+    }
+
+    /// Saves tracks (or other items) to "Liked Songs"/the library. Needs `user-library-modify`.
+    pub async fn save_to_library(&self, uris: &[String]) -> Result<()> {
+        for chunk in uris.chunks(LIBRARY_CHUNK) {
+            let query = [("uris", chunk.join(","))];
+            self.send(Method::PUT, "/me/library", &query, None).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn remove_from_library(&self, uris: &[String]) -> Result<()> {
+        for chunk in uris.chunks(LIBRARY_CHUNK) {
+            let query = [("uris", chunk.join(","))];
+            self.send(Method::DELETE, "/me/library", &query, None).await?;
+        }
+        Ok(())
+    }
+
+    /// For each URI, whether it is in the library. The result has the same order as `uris`.
+    pub async fn in_library(&self, uris: &[String]) -> Result<Vec<bool>> {
+        let mut out = Vec::with_capacity(uris.len());
+        for chunk in uris.chunks(LIBRARY_CHUNK) {
+            let found: Vec<bool> = self
+                .get("/me/library/contains", &[("uris", chunk.join(","))])
+                .await?;
+            out.extend(found);
+        }
+        Ok(out)
+    }
+
+    /// Creates a playlist for the logged in user. Needs `playlist-modify-private`
+    /// (and `playlist-modify-public` for public playlists).
+    pub async fn create_playlist(
+        &self,
+        name: &str,
+        public: bool,
+        description: Option<&str>,
+    ) -> Result<Playlist> {
+        let mut body = json!({ "name": name, "public": public });
+        if let Some(d) = description {
+            body["description"] = json!(d);
+        }
+        let text = self.send(Method::POST, "/me/playlists", &[], Some(body)).await?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    /// "Deletes" a playlist: removes it from your library (unfollows it). Others who follow it keep it.
+    pub async fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
+        self.remove_from_library(&[format!("spotify:playlist:{playlist_id}")])
+            .await
+    }
+
+    /// Appends tracks to the end of a playlist you own or collaborate on.
+    pub async fn playlist_add(&self, playlist_id: &str, uris: &[String]) -> Result<()> {
+        for chunk in uris.chunks(PLAYLIST_CHUNK) {
+            self.send(
+                Method::POST,
+                &format!("/playlists/{playlist_id}/items"),
+                &[],
+                Some(json!({ "uris": chunk })),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Removes all occurrences of the given tracks from a playlist.
+    pub async fn playlist_remove(&self, playlist_id: &str, uris: &[String]) -> Result<()> {
+        for chunk in uris.chunks(PLAYLIST_CHUNK) {
+            let items: Vec<_> = chunk.iter().map(|u| json!({ "uri": u })).collect();
+            self.send(
+                Method::DELETE,
+                &format!("/playlists/{playlist_id}/items"),
+                &[],
+                Some(json!({ "items": items })),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Entries of a playlist. `playlist_id` is the bare ID, see [`crate::models::parse_spotify_id`].

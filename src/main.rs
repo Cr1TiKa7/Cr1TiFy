@@ -47,6 +47,32 @@ enum Command {
         #[arg(short, long, default_value_t = 20)]
         limit: u32,
     },
+    /// Create a new playlist (private unless --public)
+    PlaylistCreate {
+        name: String,
+        #[arg(long)]
+        public: bool,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Remove a playlist from your library (others who follow it keep it)
+    PlaylistDelete { playlist: String },
+    /// Add tracks (URI, URL or ID) to a playlist you own
+    PlaylistAdd {
+        playlist: String,
+        #[arg(required = true)]
+        tracks: Vec<String>,
+    },
+    /// Remove tracks (URI, URL or ID) from a playlist you own
+    PlaylistRemove {
+        playlist: String,
+        #[arg(required = true)]
+        tracks: Vec<String>,
+    },
+    /// Add tracks to your Liked Songs, or the current track if none are given
+    Like { tracks: Vec<String> },
+    /// Remove tracks from your Liked Songs, or the current track if none are given
+    Unlike { tracks: Vec<String> },
     /// Show your saved (liked) tracks
     Saved {
         #[arg(short, long, default_value_t = 20)]
@@ -242,6 +268,46 @@ async fn authed(client: &Client, command: Command) -> Result<()> {
                 println!("... showing {} of {}", page.items.len(), page.total);
             }
         }
+        Command::PlaylistCreate {
+            name,
+            public,
+            description,
+        } => {
+            let p = client.create_playlist(&name, public, description.as_deref()).await?;
+            println!("Created {} ({})", p.name, p.uri);
+        }
+        Command::PlaylistDelete { playlist } => {
+            let id = playlist_id(&playlist)?;
+            client.delete_playlist(&id).await?;
+            println!("Removed playlist {id} from your library");
+        }
+        Command::PlaylistAdd { playlist, tracks } => {
+            let id = playlist_id(&playlist)?;
+            let uris = track_uris(&tracks)?;
+            client.playlist_add(&id, &uris).await?;
+            println!("Added {} track(s)", uris.len());
+        }
+        Command::PlaylistRemove { playlist, tracks } => {
+            let id = playlist_id(&playlist)?;
+            let uris = track_uris(&tracks)?;
+            client.playlist_remove(&id, &uris).await?;
+            println!("Removed {} track(s)", uris.len());
+        }
+        Command::Like { tracks } => {
+            let uris = tracks_or_current(client, &tracks).await?;
+            let already = client.in_library(&uris).await?;
+            client.save_to_library(&uris).await?;
+            for (uri, was) in uris.iter().zip(already) {
+                println!("{} {uri}", if was { "already liked:" } else { "liked:" });
+            }
+        }
+        Command::Unlike { tracks } => {
+            let uris = tracks_or_current(client, &tracks).await?;
+            client.remove_from_library(&uris).await?;
+            for uri in &uris {
+                println!("unliked: {uri}");
+            }
+        }
         Command::Saved { limit } => {
             let page = client.saved_tracks(limit, 0).await?;
             for s in &page.items {
@@ -341,6 +407,35 @@ async fn authed(client: &Client, command: Command) -> Result<()> {
         Command::Login { .. } | Command::Logout => unreachable!("handled in run"),
     }
     Ok(())
+}
+
+fn playlist_id(input: &str) -> Result<String> {
+    parse_spotify_id(input, "playlist")
+        .ok_or_else(|| Error::InvalidInput(format!("`{input}` is not a playlist URI, URL or ID")))
+}
+
+fn track_uris(inputs: &[String]) -> Result<Vec<String>> {
+    inputs
+        .iter()
+        .map(|t| {
+            spotify_uri(t, "track")
+                .ok_or_else(|| Error::InvalidInput(format!("`{t}` is not a track URI, URL or ID")))
+        })
+        .collect()
+}
+
+/// The given tracks, or the currently playing track when none are given.
+async fn tracks_or_current(client: &Client, inputs: &[String]) -> Result<Vec<String>> {
+    if !inputs.is_empty() {
+        return track_uris(inputs);
+    }
+    let state = client.playback_state().await?;
+    match state.and_then(|s| s.item).filter(|t| t.uri.starts_with("spotify:track:")) {
+        Some(t) => Ok(vec![t.uri]),
+        None => Err(Error::InvalidInput(
+            "no track given and no track is playing right now".into(),
+        )),
+    }
 }
 
 fn parse_type(s: &str) -> Result<SearchType> {

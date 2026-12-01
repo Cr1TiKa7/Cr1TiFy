@@ -30,6 +30,10 @@ cr1tify pause | next | prev
 cr1tify queue [add <track>]         show the queue, or append a track (cannot be undone via the API)
 cr1tify playlist <uri|url|id>       tracks of a playlist you own or collaborate on
 cr1tify saved                       your liked songs
+cr1tify like|unlike [track...]      add/remove Liked Songs, no argument means the current track
+cr1tify playlist-create <name> [--public] [--description TEXT]
+cr1tify playlist-add|playlist-remove <playlist> <track...>
+cr1tify playlist-delete <playlist>  removes it from your library
 cr1tify volume 40                   0 to 100
 cr1tify seek 1:30                   seconds, m:ss or h:mm:ss
 cr1tify shuffle on|off
@@ -37,7 +41,7 @@ cr1tify repeat off|track|context
 cr1tify logout                      delete the saved session
 ```
 
-If a new version asks for more permissions (for example `saved` needs `user-library-read`), run `login` again.
+If a new version asks for more permissions (for example `like` needs `user-library-modify`), run `login` again.
 
 Playback commands need an active Spotify device (open Spotify on your PC or phone) and Spotify Premium.
 
@@ -62,5 +66,5 @@ cargo clippy --all-targets
 
 ## Roadmap
 
-- Save and remove tracks, edit playlists
+- Albums and artists in the library, playlist reordering
 - A TUI

@@ -164,6 +164,52 @@ async fn queue_saved_and_playlist_items_hit_the_right_endpoints() {
 }
 
 #[tokio::test]
+async fn library_and_playlist_editing_build_the_right_requests() {
+    let (base, seen) = mock_server(vec![
+        (200, ""),
+        (200, ""),
+        (200, "[true,false]"),
+        (201, r#"{"id":"np","name":"Test","uri":"spotify:playlist:np"}"#),
+        (201, r#"{"snapshot_id":"s"}"#),
+        (200, r#"{"snapshot_id":"s"}"#),
+        (200, ""),
+    ])
+    .await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    let uris = vec!["spotify:track:a".to_string(), "spotify:track:b".to_string()];
+
+    client.save_to_library(&uris).await.unwrap();
+    client.remove_from_library(&uris).await.unwrap();
+    assert_eq!(client.in_library(&uris).await.unwrap(), vec![true, false]);
+    let p = client.create_playlist("Test", false, Some("d")).await.unwrap();
+    assert_eq!(p.uri, "spotify:playlist:np");
+    client.playlist_add("np", &uris).await.unwrap();
+    client.playlist_remove("np", &uris[..1]).await.unwrap();
+    client.delete_playlist("np").await.unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert!(seen[6].starts_with("DELETE /me/library?uris=spotify%3Aplaylist%3Anp "));
+    assert!(seen[0].starts_with("PUT /me/library?uris=spotify%3Atrack%3Aa%2Cspotify%3Atrack%3Ab "));
+    assert!(seen[1].starts_with("DELETE /me/library?uris="));
+    assert!(seen[2].starts_with("GET /me/library/contains?uris="));
+    assert!(seen[3].starts_with("POST /me/playlists "));
+    assert!(seen[3].contains(r#""name":"Test""#) && seen[3].contains(r#""public":false"#));
+    assert!(seen[4].starts_with("POST /playlists/np/items "));
+    assert!(seen[4].contains(r#"{"uris":["spotify:track:a","spotify:track:b"]}"#));
+    assert!(seen[5].starts_with("DELETE /playlists/np/items "));
+    assert!(seen[5].contains(r#"{"items":[{"uri":"spotify:track:a"}]}"#));
+}
+
+#[tokio::test]
+async fn library_calls_are_chunked_to_40_uris() {
+    let (base, seen) = mock_server(vec![(200, ""), (200, "")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    let uris: Vec<String> = (0..45).map(|i| format!("spotify:track:t{i}")).collect();
+    client.save_to_library(&uris).await.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn insufficient_scope_hints_at_relogin() {
     let (base, _) = mock_server(vec![(403, r#"{"error":{"status":403,"message":"Insufficient client scope"}}"#)]).await;
     let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
