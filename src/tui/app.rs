@@ -7,7 +7,7 @@ use std::time::Instant;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::models::{
-    PlayTarget, PlaybackState, Playlist, Queue, RepeatMode, Track,
+    PlayTarget, PlaybackState, Playlist, Queue, RepeatMode, Track, parse_spotify_id,
 };
 
 const SEEK_STEP_MS: u64 = 10_000;
@@ -15,6 +15,8 @@ const VOLUME_STEP: i16 = 5;
 const PAGE_STEP: usize = 10;
 /// How many liked tracks starting at the selection are handed to the player.
 const LIKED_PLAY_BATCH: usize = 50;
+/// Start loading the next page when the selection is this close to the end of the list.
+const LOAD_AHEAD: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -55,10 +57,15 @@ pub enum Action {
     SetShuffle(bool),
     SetRepeat(RepeatMode),
     LoadPlaylists,
-    LoadPlaylist { id: String, name: String, uri: String },
-    LoadLiked,
+    /// Loads one page of a playlist, starting at the raw entry `offset`.
+    LoadPlaylist { id: String, name: String, uri: String, offset: u32 },
+    /// Loads one page of liked songs, starting at the raw entry `offset`.
+    LoadLiked { offset: u32 },
     LoadQueue,
     Search(String),
+    AddToQueue(String),
+    Like(String),
+    Unlike(String),
 }
 
 impl Action {
@@ -84,10 +91,21 @@ pub enum Msg {
     Key(KeyEvent),
     Playback(Option<PlaybackState>),
     Playlists(Vec<Playlist>),
-    PlaylistTracks { name: String, uri: String, tracks: Vec<Track> },
-    Liked { tracks: Vec<Track>, total: u32 },
+    /// A page of a playlist. `offset` is the raw entry count after this page,
+    /// `append` is true for pages after the first one.
+    PlaylistTracks {
+        name: String,
+        uri: String,
+        tracks: Vec<Track>,
+        total: u32,
+        offset: u32,
+        append: bool,
+    },
+    /// A page of liked songs, same meaning of `offset` and `append`.
+    Liked { tracks: Vec<Track>, total: u32, offset: u32, append: bool },
     Queue(Queue),
     SearchResults(Vec<Track>),
+    Notice(String),
     Error(String),
 }
 
@@ -96,6 +114,22 @@ pub struct PlaylistView {
     pub name: String,
     pub uri: String,
     pub tracks: Vec<Track>,
+    pub total: u32,
+    /// Raw entries read so far (can exceed `tracks.len()` if entries are unavailable).
+    pub offset: u32,
+}
+
+impl PlaylistView {
+    pub fn id(&self) -> Option<String> {
+        parse_spotify_id(&self.uri, "playlist")
+    }
+}
+
+/// A message for the status line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub text: String,
+    pub error: bool,
 }
 
 pub struct App {
@@ -106,6 +140,9 @@ pub struct App {
     pub playlist_view: Option<PlaylistView>,
     pub liked: Vec<Track>,
     pub liked_total: u32,
+    liked_offset: u32,
+    /// A page request is in flight, so no second one is started.
+    loading_more: bool,
     pub queue: Option<Queue>,
     pub search_input: String,
     pub search_editing: bool,
@@ -113,7 +150,7 @@ pub struct App {
     pub selected: [usize; 5],
     /// Selection inside an opened playlist.
     pub view_selected: usize,
-    pub status: Option<String>,
+    pub status: Option<Status>,
     pub quit: bool,
 }
 
@@ -133,6 +170,8 @@ impl App {
             playlist_view: None,
             liked: Vec::new(),
             liked_total: 0,
+            liked_offset: 0,
+            loading_more: false,
             queue: None,
             search_input: String::new(),
             search_editing: false,
@@ -250,7 +289,7 @@ impl App {
         self.tab = tab;
         match tab {
             Tab::Playlists if self.playlists.is_empty() => vec![Action::LoadPlaylists],
-            Tab::Liked if self.liked.is_empty() => vec![Action::LoadLiked],
+            Tab::Liked if self.liked.is_empty() => vec![Action::LoadLiked { offset: 0 }],
             Tab::Queue => vec![Action::LoadQueue],
             _ => Vec::new(),
         }
@@ -283,12 +322,15 @@ impl App {
                 self.tab = Tab::Search;
                 self.search_editing = true;
             }
-            KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
-            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
-            KeyCode::PageUp => self.move_selection(-(PAGE_STEP as isize)),
-            KeyCode::PageDown => self.move_selection(PAGE_STEP as isize),
-            KeyCode::Home => self.move_selection(isize::MIN / 2),
-            KeyCode::End => self.move_selection(isize::MAX / 2),
+            KeyCode::Up | KeyCode::Char('k') => return self.move_and_load(-1),
+            KeyCode::Down | KeyCode::Char('j') => return self.move_and_load(1),
+            KeyCode::PageUp => return self.move_and_load(-(PAGE_STEP as isize)),
+            KeyCode::PageDown => return self.move_and_load(PAGE_STEP as isize),
+            KeyCode::Home => return self.move_and_load(isize::MIN / 2),
+            KeyCode::End => return self.move_and_load(isize::MAX / 2),
+            KeyCode::Char('a') => return self.with_target(|t| Action::AddToQueue(t.uri.clone())),
+            KeyCode::Char('f') => return self.with_target(|t| Action::Like(t.uri.clone())),
+            KeyCode::Char('u') => return self.unlike_target(),
             KeyCode::Enter => return self.activate(),
             KeyCode::Esc | KeyCode::Backspace => {
                 if self.in_playlist_view() {
@@ -307,6 +349,76 @@ impl App {
             _ => {}
         }
         Vec::new()
+    }
+
+    /// Moves the selection and starts loading the next page when it gets close to the end.
+    fn move_and_load(&mut self, delta: isize) -> Vec<Action> {
+        self.move_selection(delta);
+        if self.loading_more {
+            return Vec::new();
+        }
+        let sel = self.selection();
+        let near_end = |len: usize| sel + LOAD_AHEAD >= len;
+        let action = match (self.tab, &self.playlist_view) {
+            (Tab::Liked, _) if self.liked_offset < self.liked_total && near_end(self.liked.len()) => {
+                Some(Action::LoadLiked { offset: self.liked_offset })
+            }
+            (Tab::Playlists, Some(v)) if v.offset < v.total && near_end(v.tracks.len()) => {
+                v.id().map(|id| Action::LoadPlaylist {
+                    id,
+                    name: v.name.clone(),
+                    uri: v.uri.clone(),
+                    offset: v.offset,
+                })
+            }
+            _ => None,
+        };
+        match action {
+            Some(a) => {
+                self.loading_more = true;
+                vec![a]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// The track a key like `a` or `f` refers to: the playing track on the Playing tab,
+    /// otherwise the highlighted row.
+    fn target_track(&self) -> Option<Track> {
+        let sel = self.selection();
+        let track = match self.tab {
+            Tab::Playing => self.current_track(),
+            Tab::Playlists => self.playlist_view.as_ref()?.tracks.get(sel),
+            Tab::Liked => self.liked.get(sel),
+            Tab::Queue => self.queue.as_ref()?.queue.get(sel),
+            Tab::Search => self.search_results.get(sel),
+        }?;
+        (track.uri.starts_with("spotify:track:")).then(|| track.clone())
+    }
+
+    fn with_target(&mut self, make: impl Fn(&Track) -> Action) -> Vec<Action> {
+        match self.target_track() {
+            Some(t) => vec![make(&t)],
+            None => {
+                self.status = Some(Status { text: "No track selected".into(), error: true });
+                Vec::new()
+            }
+        }
+    }
+
+    fn unlike_target(&mut self) -> Vec<Action> {
+        let actions = self.with_target(|t| Action::Unlike(t.uri.clone()));
+        // On the Liked tab the row disappears right away.
+        if self.tab == Tab::Liked && !actions.is_empty() {
+            let sel = self.selection();
+            if sel < self.liked.len() {
+                self.liked.remove(sel);
+                self.liked_total = self.liked_total.saturating_sub(1);
+                self.liked_offset = self.liked_offset.saturating_sub(1);
+                self.clamp_selections();
+            }
+        }
+        actions
     }
 
     fn handle_search_key(&mut self, key: KeyEvent) -> Vec<Action> {
@@ -346,6 +458,7 @@ impl App {
                         id,
                         name: p.name.clone(),
                         uri: p.uri.clone(),
+                        offset: 0,
                     }],
                     None => Vec::new(),
                 },
@@ -394,7 +507,10 @@ impl App {
 
     fn change_volume(&mut self, delta: i16) -> Vec<Action> {
         let Some(current) = self.volume() else {
-            self.status = Some("No active device with volume control".into());
+            self.status = Some(Status {
+                text: "No active device with volume control".into(),
+                error: true,
+            });
             return Vec::new();
         };
         let new = (current as i16 + delta).clamp(0, 100) as u8;
@@ -448,24 +564,46 @@ impl App {
                 self.playback_at = Instant::now();
             }
             Msg::Playlists(list) => self.playlists = list,
-            Msg::PlaylistTracks { name, uri, tracks } => {
-                self.playlist_view = Some(PlaylistView { name, uri, tracks });
-                self.view_selected = 0;
+            Msg::PlaylistTracks { name, uri, tracks, total, offset, append } => {
+                self.loading_more = false;
+                match &mut self.playlist_view {
+                    // A later page of the playlist that is still open.
+                    Some(v) if append && v.uri == uri => {
+                        v.tracks.extend(tracks);
+                        v.total = total;
+                        v.offset = offset;
+                    }
+                    // A late page of a playlist the user already left.
+                    _ if append => {}
+                    _ => {
+                        self.playlist_view = Some(PlaylistView { name, uri, tracks, total, offset });
+                        self.view_selected = 0;
+                    }
+                }
             }
-            Msg::Liked { tracks, total } => {
-                self.liked = tracks;
+            Msg::Liked { tracks, total, offset, append } => {
+                self.loading_more = false;
+                if append {
+                    self.liked.extend(tracks);
+                } else {
+                    self.liked = tracks;
+                }
                 self.liked_total = total;
+                self.liked_offset = offset;
             }
             Msg::Queue(q) => self.queue = Some(q),
             Msg::SearchResults(tracks) => {
                 self.search_results = tracks;
                 self.selected[Tab::Search.index()] = 0;
             }
-            Msg::Error(e) => self.status = Some(e),
+            Msg::Notice(text) => self.status = Some(Status { text, error: false }),
+            Msg::Error(text) => {
+                self.loading_more = false;
+                self.status = Some(Status { text, error: true });
+            }
         }
         self.clamp_selections();
     }
-
 }
 
 #[cfg(test)]
@@ -516,6 +654,15 @@ mod tests {
         KeyEvent::new(c, KeyModifiers::NONE)
     }
 
+    fn liked(tracks: Vec<Track>, total: u32) -> Msg {
+        let offset = tracks.len() as u32;
+        Msg::Liked { tracks, total, offset, append: false }
+    }
+
+    fn many(prefix: &str, n: usize) -> Vec<Track> {
+        (0..n).map(|i| track(&format!("{prefix}{i}"))).collect()
+    }
+
     fn playlist(id: &str) -> Playlist {
         Playlist {
             id: Some(id.into()),
@@ -532,7 +679,7 @@ mod tests {
         let mut app = App::new();
         assert_eq!(app.handle_key(key('2')), vec![Action::LoadPlaylists]);
         assert_eq!(app.tab, Tab::Playlists);
-        assert_eq!(app.handle_key(key('3')), vec![Action::LoadLiked]);
+        assert_eq!(app.handle_key(key('3')), vec![Action::LoadLiked { offset: 0 }]);
         assert_eq!(app.handle_key(key('4')), vec![Action::LoadQueue]);
         assert_eq!(app.handle_key(key('1')), vec![]);
         // Already loaded lists are not fetched again.
@@ -616,7 +763,7 @@ mod tests {
     #[test]
     fn selection_moves_within_bounds() {
         let mut app = App::new();
-        app.apply(Msg::Liked { tracks: vec![track("a"), track("b"), track("c")], total: 3 });
+        app.apply(liked(vec![track("a"), track("b"), track("c")], 3));
         app.handle_key(key('3'));
         app.handle_key(key('k'));
         assert_eq!(app.selection(), 0);
@@ -633,7 +780,7 @@ mod tests {
     #[test]
     fn enter_on_liked_plays_from_the_selection() {
         let mut app = App::new();
-        app.apply(Msg::Liked { tracks: vec![track("a"), track("b"), track("c")], total: 3 });
+        app.apply(liked(vec![track("a"), track("b"), track("c")], 3));
         app.handle_key(key('3'));
         app.handle_key(key('j'));
         assert_eq!(
@@ -653,12 +800,15 @@ mod tests {
         app.handle_key(key('j'));
         assert_eq!(
             app.handle_key(code(KeyCode::Enter)),
-            vec![Action::LoadPlaylist { id: "p2".into(), name: "PL p2".into(), uri: "spotify:playlist:p2".into() }]
+            vec![Action::LoadPlaylist { id: "p2".into(), name: "PL p2".into(), uri: "spotify:playlist:p2".into(), offset: 0 }]
         );
         app.apply(Msg::PlaylistTracks {
             name: "PL p2".into(),
             uri: "spotify:playlist:p2".into(),
             tracks: vec![track("a"), track("b")],
+            total: 2,
+            offset: 2,
+            append: false,
         });
         app.handle_key(key('j'));
         assert_eq!(
@@ -710,10 +860,10 @@ mod tests {
     #[test]
     fn data_shrinking_clamps_the_selection() {
         let mut app = App::new();
-        app.apply(Msg::Liked { tracks: vec![track("a"), track("b"), track("c")], total: 3 });
+        app.apply(liked(vec![track("a"), track("b"), track("c")], 3));
         app.handle_key(key('3'));
         app.handle_key(code(KeyCode::End));
-        app.apply(Msg::Liked { tracks: vec![track("a")], total: 1 });
+        app.apply(liked(vec![track("a")], 1));
         assert_eq!(app.selection(), 0);
     }
 
@@ -721,8 +871,99 @@ mod tests {
     fn errors_show_up_in_the_status_and_clear_on_next_key() {
         let mut app = App::new();
         app.apply(Msg::Error("boom".into()));
-        assert_eq!(app.status.as_deref(), Some("boom"));
+        assert_eq!(app.status, Some(Status { text: "boom".into(), error: true }));
         app.handle_key(key('1'));
         assert!(app.status.is_none());
+    }
+
+    #[test]
+    fn scrolling_near_the_end_loads_the_next_liked_page_once() {
+        let mut app = App::new();
+        app.apply(Msg::Liked { tracks: many("t", 50), total: 120, offset: 50, append: false });
+        app.handle_key(key('3'));
+        // Far from the end: nothing to load.
+        assert!(app.handle_key(key('j')).is_empty());
+        // Jump to the end: one request for the next page.
+        assert_eq!(app.handle_key(code(KeyCode::End)), vec![Action::LoadLiked { offset: 50 }]);
+        // While it is in flight no second request is made.
+        assert!(app.handle_key(code(KeyCode::End)).is_empty());
+        app.apply(Msg::Liked { tracks: many("u", 50), total: 120, offset: 100, append: true });
+        assert_eq!(app.liked.len(), 100);
+        assert_eq!(app.handle_key(code(KeyCode::End)), vec![Action::LoadLiked { offset: 100 }]);
+        app.apply(Msg::Liked { tracks: many("v", 20), total: 120, offset: 120, append: true });
+        assert_eq!(app.liked.len(), 120);
+        // Everything is loaded now.
+        assert!(app.handle_key(code(KeyCode::End)).is_empty());
+    }
+
+    #[test]
+    fn a_failed_page_load_can_be_retried() {
+        let mut app = App::new();
+        app.apply(Msg::Liked { tracks: many("t", 50), total: 120, offset: 50, append: false });
+        app.handle_key(key('3'));
+        assert!(!app.handle_key(code(KeyCode::End)).is_empty());
+        app.apply(Msg::Error("rate limited".into()));
+        assert!(!app.handle_key(code(KeyCode::End)).is_empty());
+    }
+
+    #[test]
+    fn playlist_pages_append_and_late_pages_are_dropped() {
+        let mut app = App::new();
+        let page = |uri: &str, tracks, offset, append| Msg::PlaylistTracks {
+            name: "P".into(),
+            uri: uri.into(),
+            tracks,
+            total: 80,
+            offset,
+            append,
+        };
+        app.handle_key(key('2'));
+        app.apply(page("spotify:playlist:p1", many("a", 50), 50, false));
+        assert_eq!(
+            app.handle_key(code(KeyCode::End)),
+            vec![Action::LoadPlaylist {
+                id: "p1".into(),
+                name: "P".into(),
+                uri: "spotify:playlist:p1".into(),
+                offset: 50
+            }]
+        );
+        app.apply(page("spotify:playlist:p1", many("b", 30), 80, true));
+        assert_eq!(app.playlist_view.as_ref().unwrap().tracks.len(), 80);
+        // A page for a playlist that was left in the meantime is ignored.
+        app.handle_key(code(KeyCode::Esc));
+        app.apply(page("spotify:playlist:p1", many("c", 10), 90, true));
+        assert!(app.playlist_view.is_none());
+    }
+
+    #[test]
+    fn a_q_f_u_act_on_the_highlighted_track() {
+        let mut app = App::new();
+        app.apply(liked(vec![track("a"), track("b")], 2));
+        app.handle_key(key('3'));
+        app.handle_key(key('j'));
+        assert_eq!(app.handle_key(key('a')), vec![Action::AddToQueue("spotify:track:b".into())]);
+        assert_eq!(app.handle_key(key('f')), vec![Action::Like("spotify:track:b".into())]);
+        // Unliking on the Liked tab removes the row right away.
+        assert_eq!(app.handle_key(key('u')), vec![Action::Unlike("spotify:track:b".into())]);
+        assert_eq!(app.liked.len(), 1);
+        assert_eq!(app.liked_total, 1);
+        assert_eq!(app.selection(), 0);
+    }
+
+    #[test]
+    fn on_the_playing_tab_keys_act_on_the_current_track() {
+        let mut app = App::new();
+        assert!(app.handle_key(key('f')).is_empty());
+        assert!(app.status.as_ref().is_some_and(|s| s.error));
+        app.apply(Msg::Playback(Some(playing_state())));
+        assert_eq!(app.handle_key(key('f')), vec![Action::Like("spotify:track:a".into())]);
+    }
+
+    #[test]
+    fn notices_are_not_errors() {
+        let mut app = App::new();
+        app.apply(Msg::Notice("done".into()));
+        assert_eq!(app.status, Some(Status { text: "done".into(), error: false }));
     }
 }

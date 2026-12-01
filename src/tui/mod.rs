@@ -28,8 +28,6 @@ const POLL_EVERY_TICKS: u32 = 12;
 /// Spotify needs a moment before the state reflects a command.
 const REFRESH_DELAY: Duration = Duration::from_millis(400);
 const PAGE: u32 = 50;
-const MAX_LIKED: u32 = 200;
-const MAX_PLAYLIST_TRACKS: u32 = 300;
 
 /// Runs the UI until the user quits. Restores the terminal on the way out, also on errors.
 pub async fn run(client: Client) -> Result<()> {
@@ -141,35 +139,42 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
             let page = client.my_playlists(PAGE, 0).await?;
             return Ok(Some(Msg::Playlists(page.items)));
         }
-        Action::LoadPlaylist { id, name, uri } => {
-            let mut tracks: Vec<Track> = Vec::new();
-            // Entries without a track are skipped, so page by raw entries, not by tracks.
-            let mut offset = 0u32;
-            loop {
-                let page = client.playlist_items(&id, PAGE, offset).await?;
-                let got = page.items.len() as u32;
-                offset += got;
-                tracks.extend(page.items.into_iter().filter_map(|i| i.item));
-                if got == 0 || page.next.is_none() || offset >= MAX_PLAYLIST_TRACKS {
-                    break;
-                }
-            }
-            return Ok(Some(Msg::PlaylistTracks { name, uri, tracks }));
+        Action::LoadPlaylist { id, name, uri, offset } => {
+            let page = client.playlist_items(&id, PAGE, offset).await?;
+            let (total, next_offset) = (page.total, next_offset(offset, page.next.is_some(), page.total));
+            // Unavailable entries have no track and are skipped.
+            let tracks: Vec<Track> = page.items.into_iter().filter_map(|i| i.item).collect();
+            return Ok(Some(Msg::PlaylistTracks {
+                name,
+                uri,
+                tracks,
+                total,
+                offset: next_offset,
+                append: offset > 0,
+            }));
         }
-        Action::LoadLiked => {
-            let mut tracks: Vec<Track> = Vec::new();
-            let total;
-            loop {
-                let page = client.saved_tracks(PAGE, tracks.len() as u32).await?;
-                let (got, next) = (page.items.len(), page.next.is_some());
-                let page_total = page.total;
-                tracks.extend(page.items.into_iter().map(|s| s.track));
-                if got == 0 || !next || tracks.len() as u32 >= MAX_LIKED {
-                    total = page_total;
-                    break;
-                }
-            }
-            return Ok(Some(Msg::Liked { tracks, total }));
+        Action::LoadLiked { offset } => {
+            let page = client.saved_tracks(PAGE, offset).await?;
+            let (total, next_offset) = (page.total, next_offset(offset, page.next.is_some(), page.total));
+            let tracks: Vec<Track> = page.items.into_iter().map(|s| s.track).collect();
+            return Ok(Some(Msg::Liked {
+                tracks,
+                total,
+                offset: next_offset,
+                append: offset > 0,
+            }));
+        }
+        Action::AddToQueue(uri) => {
+            client.add_to_queue(&uri, None).await?;
+            return Ok(Some(Msg::Notice("Added to the queue".into())));
+        }
+        Action::Like(uri) => {
+            client.save_to_library(&[uri]).await?;
+            return Ok(Some(Msg::Notice("Added to Liked Songs".into())));
+        }
+        Action::Unlike(uri) => {
+            client.remove_from_library(&[uri]).await?;
+            return Ok(Some(Msg::Notice("Removed from Liked Songs".into())));
         }
         Action::LoadQueue => return Ok(Some(Msg::Queue(client.queue().await?))),
         Action::Search(query) => {
@@ -179,6 +184,12 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
         }
     }
     Ok(None)
+}
+
+/// Offset of the page after the one at `offset`. Counted in raw entries, not in the items kept,
+/// because null entries are dropped while parsing and would shift later pages.
+fn next_offset(offset: u32, has_next: bool, total: u32) -> u32 {
+    if has_next { offset + PAGE } else { total.max(offset) }
 }
 
 /// One line, so a long HTML error body cannot wreck the layout.

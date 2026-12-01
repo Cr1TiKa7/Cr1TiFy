@@ -121,7 +121,7 @@ fn render_playlists(frame: &mut Frame, app: &App, area: Rect) {
 fn render_liked(frame: &mut Frame, app: &App, area: Rect) {
     let items = app.liked.iter().map(|t| ListItem::new(track_line(t))).collect();
     let title = if app.liked_total as usize > app.liked.len() {
-        format!(" Liked Songs (first {} of {}) ", app.liked.len(), app.liked_total)
+        format!(" Liked Songs ({} of {} loaded) ", app.liked.len(), app.liked_total)
     } else {
         " Liked Songs ".to_owned()
     };
@@ -209,12 +209,13 @@ fn render_now_playing(frame: &mut Frame, app: &App, area: Rect) {
 
 fn render_help(frame: &mut Frame, app: &App, area: Rect) {
     let text = if let Some(status) = &app.status {
-        Line::from(status.clone().red())
+        let style = if status.error { Color::Red } else { ACCENT };
+        Line::styled(status.text.clone(), Style::default().fg(style))
     } else if app.search_editing {
         Line::from("Type to search, Enter run, Esc cancel".dim())
     } else {
         Line::from(
-            "space play/pause  n/p skip  +/- volume  </> seek  s shuffle  r repeat  / search  enter play  q quit"
+            "space play/pause  n/p skip  +/- vol  </> seek  s shuffle  r repeat  a queue  f/u like/unlike  / search  q quit"
                 .dim(),
         )
     };
@@ -269,12 +270,14 @@ mod tests {
         app.apply(Msg::Liked {
             tracks: vec![tests_support::track("Alpha"), tests_support::track("Beta")],
             total: 500,
+            offset: 2,
+            append: false,
         });
         app.tab = Tab::Liked;
         let out = draw(&app, 100, 24);
         assert!(out.contains("> Alpha"), "{out}");
         assert!(out.contains("Beta"));
-        assert!(out.contains("first 2 of 500"));
+        assert!(out.contains("2 of 500 loaded"));
     }
 
     #[test]
@@ -286,6 +289,13 @@ mod tests {
             draw(&app, 10, 5);
             draw(&app, 1, 1);
         }
+    }
+
+    #[test]
+    fn notice_status_is_shown_too() {
+        let mut app = App::new();
+        app.apply(Msg::Notice("Added to the queue".into()));
+        assert!(draw(&app, 80, 24).contains("Added to the queue"));
     }
 
     #[test]

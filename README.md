@@ -64,10 +64,12 @@ Tabs: Playing, Playlists, Liked, Queue, Search. The bar at the bottom always sho
 | `+` / `-` | volume up / down by 5 |
 | `Left` / `Right` (or `h` / `l`) | seek back / forward 10 seconds |
 | `s` / `r` | toggle shuffle / cycle repeat |
+| `a` | add the selected track (or the playing one) to the queue |
+| `f` / `u` | like / unlike the selected track (or the playing one) |
 | `/` | search tracks, `Enter` runs it |
 | `q`, `Ctrl+C` | quit |
 
-Liked Songs shows the first 200 tracks and a playlist the first 300.
+Long lists (Liked Songs, playlists) load the next page of 50 when you scroll near the end.
 
 ## Library
 
@@ -91,4 +93,3 @@ cargo clippy --all-targets
 ## Roadmap
 
 - Albums and artists in the library, playlist reordering
-- Paging through long lists in the TUI, queue and like actions from the TUI
