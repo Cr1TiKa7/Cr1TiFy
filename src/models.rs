@@ -168,6 +168,40 @@ pub struct SavedAlbum {
     pub album: Album,
 }
 
+/// A podcast show.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Show {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub uri: String,
+    #[serde(default)]
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub total_episodes: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SavedShow {
+    #[serde(default)]
+    pub added_at: Option<String>,
+    pub show: Show,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Episode {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub uri: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub release_date: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Cursors {
     #[serde(default)]
@@ -457,6 +491,23 @@ mod tests {
         let last: FollowedArtists =
             serde_json::from_str(r#"{"artists":{"items":[],"total":0,"cursors":{"after":null}}}"#).unwrap();
         assert_eq!(last.artists.next_cursor(), None);
+    }
+
+    #[test]
+    fn parses_shows_and_episodes() {
+        let shows: Page<SavedShow> = serde_json::from_str(
+            r#"{"items":[{"added_at":"x","show":{"id":"s1","name":"Sternengeschichten","uri":"spotify:show:s1",
+                "publisher":"Florian Freistetter","total_episodes":500,"description":"long text"}}],"total":1}"#,
+        )
+        .unwrap();
+        assert_eq!(shows.items[0].show.name, "Sternengeschichten");
+        assert_eq!(shows.items[0].show.total_episodes, Some(500));
+        let eps: Page<Episode> = serde_json::from_str(
+            r#"{"items":[null,{"name":"Ep 1","uri":"spotify:episode:e1","duration_ms":61000,"release_date":"2026-01-02"}],"total":2}"#,
+        )
+        .unwrap();
+        assert_eq!(eps.items.len(), 1);
+        assert_eq!(eps.items[0].release_date.as_deref(), Some("2026-01-02"));
     }
 
     #[test]

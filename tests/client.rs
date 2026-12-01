@@ -255,6 +255,21 @@ async fn playlist_move_and_update_build_the_right_requests() {
 }
 
 #[tokio::test]
+async fn shows_and_episodes_use_the_right_endpoints() {
+    let (base, seen) = mock_server(vec![
+        (200, r#"{"items":[{"show":{"name":"Podcast","uri":"spotify:show:s"}}],"total":1}"#),
+        (200, r#"{"items":[{"name":"Ep","uri":"spotify:episode:e","duration_ms":1000}],"total":1}"#),
+    ])
+    .await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    assert_eq!(client.saved_shows(5, 0).await.unwrap().items[0].show.name, "Podcast");
+    assert_eq!(client.show_episodes("s", 3, 0).await.unwrap().items[0].name, "Ep");
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("GET /me/shows?limit=5&offset=0 "));
+    assert!(seen[1].starts_with("GET /shows/s/episodes?limit=3&offset=0 "));
+}
+
+#[tokio::test]
 async fn insufficient_scope_hints_at_relogin() {
     let (base, _) = mock_server(vec![(403, r#"{"error":{"status":403,"message":"Insufficient client scope"}}"#)]).await;
     let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));

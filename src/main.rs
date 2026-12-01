@@ -1,4 +1,5 @@
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 use cr1tify::{
     Client, Error, PlayTarget, Result, SearchType, SessionStore,
     auth::{self, DEFAULT_REDIRECT_URI, DEFAULT_SCOPES},
@@ -27,6 +28,8 @@ enum Command {
     Logout,
     /// Open the interactive terminal UI
     Tui,
+    /// Print a shell completion script (bash, zsh, fish, powershell, elvish)
+    Completions { shell: Shell },
     /// Show the logged in user
     Whoami,
     /// Search for tracks, albums, artists or playlists
@@ -115,6 +118,17 @@ enum Command {
         #[arg(required = true)]
         albums: Vec<String>,
     },
+    /// List your saved podcast shows
+    Shows {
+        #[arg(short, long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Show the newest episodes of a podcast (URI, URL or ID)
+    Show {
+        show: String,
+        #[arg(short, long, default_value_t = 10)]
+        limit: u32,
+    },
     /// List the artists you follow
     Artists {
         #[arg(short, long, default_value_t = 20)]
@@ -151,7 +165,7 @@ enum Command {
         #[arg(long)]
         play: bool,
     },
-    /// Resume playback, or play track URIs or an album/artist/playlist URI
+    /// Resume playback, or play track or episode URIs, or an album/artist/playlist/show URI
     Play {
         uris: Vec<String>,
         /// With an album or playlist URI: start at this track (URI, URL or ID)
@@ -237,6 +251,10 @@ async fn run(cli: Cli) -> Result<()> {
             } else {
                 println!("Not logged in");
             }
+            Ok(())
+        }
+        Command::Completions { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "cr1tify", &mut std::io::stdout());
             Ok(())
         }
         Command::Tui => cr1tify::tui::run(Client::from_default_store()?).await,
@@ -441,6 +459,36 @@ async fn authed(client: &Client, command: Command) -> Result<()> {
             client.remove_from_library(&uris).await?;
             println!("Removed {} album(s)", uris.len());
         }
+        Command::Shows { limit } => {
+            let page = client.saved_shows(limit, 0).await?;
+            for s in &page.items {
+                let sh = &s.show;
+                let eps = sh.total_episodes.map(|n| format!("{n} episodes")).unwrap_or_default();
+                println!("{:<40} {:<24} {}", sh.name, sh.publisher.as_deref().unwrap_or(""), eps);
+                println!("    {}", sh.uri);
+            }
+            if page.total as usize > page.items.len() {
+                println!("... showing {} of {}", page.items.len(), page.total);
+            }
+        }
+        Command::Show { show, limit } => {
+            let id = parse_spotify_id(&show, "show").ok_or_else(|| {
+                Error::InvalidInput(format!("`{show}` is not a show URI, URL or ID"))
+            })?;
+            let page = client.show_episodes(&id, limit, 0).await?;
+            for e in &page.items {
+                println!(
+                    "{:<50} {} [{}]",
+                    e.name.chars().take(50).collect::<String>(),
+                    e.release_date.as_deref().unwrap_or("?"),
+                    format_duration(e.duration_ms)
+                );
+                println!("    {}", e.uri);
+            }
+            if page.total as usize > page.items.len() {
+                println!("... showing {} of {}", page.items.len(), page.total);
+            }
+        }
         Command::Artists { limit } => {
             // The API pages with a cursor and caps each page, so keep going until `limit` is reached.
             let mut shown = 0u32;
@@ -559,10 +607,13 @@ async fn authed(client: &Client, command: Command) -> Result<()> {
                 .transpose()?;
             let target = if uris.is_empty() {
                 PlayTarget::Resume
-            } else if uris.iter().all(|u| u.starts_with("spotify:track:")) {
+            } else if uris
+                .iter()
+                .all(|u| u.starts_with("spotify:track:") || u.starts_with("spotify:episode:"))
+            {
                 if from.is_some() {
                     return Err(Error::InvalidInput(
-                        "--from only works with an album or playlist URI".into(),
+                        "--from only works with an album, playlist or show URI".into(),
                     ));
                 }
                 PlayTarget::Uris(uris)
@@ -595,7 +646,9 @@ async fn authed(client: &Client, command: Command) -> Result<()> {
                 .await?
         }
         Command::Repeat { mode, device } => client.set_repeat(mode, device.as_deref()).await?,
-        Command::Login { .. } | Command::Logout | Command::Tui => unreachable!("handled in run"),
+        Command::Login { .. } | Command::Logout | Command::Tui | Command::Completions { .. } => {
+            unreachable!("handled in run")
+        }
     }
     Ok(())
 }

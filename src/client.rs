@@ -12,8 +12,9 @@ use crate::{
     auth::{self, Session, SessionStore, TOKEN_URL},
     error::{Error, Result},
     models::{
-        Artist, CursorPage, Device, FollowedArtists, Page, PlayTarget, PlaybackState, Playlist,
-        PlaylistItem, Queue, RepeatMode, SavedAlbum, SavedTrack, SearchResults, SearchType, Track,
+        Artist, CursorPage, Device, Episode, FollowedArtists, Page, PlayTarget, PlaybackState, Playlist,
+        PlaylistItem, Queue, RepeatMode, SavedAlbum, SavedShow, SavedTrack, SearchResults, SearchType,
+        Track,
         User,
     },
 };
@@ -191,6 +192,24 @@ impl Client {
     pub async fn saved_albums(&self, limit: u32, offset: u32) -> Result<Page<SavedAlbum>> {
         self.get(
             "/me/albums",
+            &[("limit", limit.to_string()), ("offset", offset.to_string())],
+        )
+        .await
+    }
+
+    /// Saved podcast shows. Needs the `user-library-read` scope.
+    pub async fn saved_shows(&self, limit: u32, offset: u32) -> Result<Page<SavedShow>> {
+        self.get(
+            "/me/shows",
+            &[("limit", limit.to_string()), ("offset", offset.to_string())],
+        )
+        .await
+    }
+
+    /// The episodes of a show (bare show ID), newest first.
+    pub async fn show_episodes(&self, show_id: &str, limit: u32, offset: u32) -> Result<Page<Episode>> {
+        self.get(
+            &format!("/shows/{show_id}/episodes"),
             &[("limit", limit.to_string()), ("offset", offset.to_string())],
         )
         .await

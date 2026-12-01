@@ -18,6 +18,8 @@ You can also set `CR1TIFY_CLIENT_ID` instead of passing the flag. The session (i
 
 ## CLI
 
+Episode URIs work with `play` too, for example `cr1tify play spotify:episode:<id>`.
+
 ```text
 cr1tify login --client-id <ID>      browser login
 cr1tify whoami                      logged in user and plan
@@ -34,6 +36,8 @@ cr1tify saved                       your liked songs
 cr1tify albums                      your saved albums
 cr1tify album <uri|url|id>          tracks of an album
 cr1tify album-save|album-remove <album...>
+cr1tify shows                       your saved podcasts
+cr1tify show <uri|url|id>           newest episodes of a podcast
 cr1tify artists                     artists you follow
 cr1tify follow|unfollow <artist...>
 cr1tify like|unlike [track...]      add/remove Liked Songs, no argument means the current track
@@ -91,6 +95,16 @@ let results = client.search("daft punk", &[SearchType::Track], 5).await?;
 
 Modules: `auth` (PKCE, callback server, session store), `client` (requests, token refresh, error handling),
 `models` (lenient serde types).
+
+## Install and shell completion
+
+```powershell
+cargo install --path .
+cr1tify completions powershell | Out-String | Invoke-Expression
+```
+
+`completions` supports bash, zsh, fish, powershell and elvish. Add the line to your shell profile to keep it.
+A release build is `cargo build --release` (about 7 MB).
 
 ## Development
 
