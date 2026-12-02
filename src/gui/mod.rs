@@ -2978,7 +2978,7 @@ mod tests {
         let gui = gui();
         let at = pos2(60.0, 20.0);
         // Returns what the slider answered in a frame with these events.
-        let mut frame_with = |events: Vec<egui::Event>| -> Option<f64> {
+        let frame_with = |events: Vec<egui::Event>| -> Option<f64> {
             let mut answer = None;
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 100.0))), events, ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
@@ -3365,6 +3365,8 @@ mod tests {
             uri: "cr1tify:mix:jazz".into(),
             tracks: vec![track("a"), track("b")],
             image: Some("https://img/jazz".into()),
+            favorites: vec!["Miles".into()],
+            weight: 2.0,
         }]);
         let cards = gui.section_cards(home_layout::HomeItem::Mixes).unwrap();
         assert_eq!((cards[0].title.as_str(), cards[0].uri.as_str()), ("Jazz Mix", "cr1tify:mix:jazz"));

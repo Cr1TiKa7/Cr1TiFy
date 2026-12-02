@@ -250,15 +250,29 @@ impl GuiApp {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(half);
-                    ui.label(rich("Genres", 20.0, title));
-                    ui.add_space(6.0);
                     let genres = range.genres(8);
-                    let top = genres.first().map_or(1, |g| g.1).max(1);
-                    for (name, weight) in &genres {
-                        bar(ui, name, *weight as f32 / top as f32, "", half, self.accent_color());
-                    }
                     if genres.is_empty() {
-                        ui.label(rich("Spotify sent no genres.", 13.0, muted));
+                        // Spotify no longer sends genres: the scenes of your playlists say the same thing.
+                        ui.label(rich("Your scenes", 20.0, title));
+                        ui.add_space(6.0);
+                        let scenes: Vec<&crate::mixes::Mix> = self.mixes.iter().filter(|m| m.weight > 0.0).collect();
+                        let top = scenes.iter().map(|m| m.weight).fold(0.0_f32, f32::max).max(0.001);
+                        for mix in &scenes {
+                            let label = mix.favorites.first().map_or("", String::as_str);
+                            bar(ui, label, mix.weight / top, &format!("{} of your top artists", mix.favorites.len()), half, self.accent_color());
+                        }
+                        if scenes.is_empty() {
+                            ui.label(rich("Your scenes show up when the mixes are made (see Home).", 13.0, muted));
+                        } else {
+                            ui.label(rich("Artists that share your playlists, the most heard first.", 12.0, muted));
+                        }
+                    } else {
+                        ui.label(rich("Genres", 20.0, title));
+                        ui.add_space(6.0);
+                        let top = genres.first().map_or(1, |g| g.1).max(1);
+                        for (name, weight) in &genres {
+                            bar(ui, name, *weight as f32 / top as f32, "", half, self.accent_color());
+                        }
                     }
                 });
                 ui.add_space(24.0);

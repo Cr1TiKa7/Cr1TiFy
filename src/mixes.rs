@@ -57,6 +57,11 @@ pub struct Mix {
     pub tracks: Vec<Track>,
     /// The cover of the first song.
     pub image: Option<String>,
+    /// The favorite artists that belong to the cluster the mix was made of, the most heard
+    /// first (the "scene" of the statistics). Empty for the daily mix.
+    pub favorites: Vec<String>,
+    /// How much the favorite artists of the cluster are heard together.
+    pub weight: f32,
 }
 
 pub fn is_mix(uri: &str) -> bool {
@@ -111,7 +116,7 @@ pub fn build(stats: &Stats, source: &[SourcePlaylist], day: u64) -> Vec<Mix> {
     let mut covered: HashSet<&str> = HashSet::new();
     // Songs of the mixes so far: a song starts in one mix only.
     let mut used: HashSet<&str> = HashSet::new();
-    for seed in favorites {
+    for seed in favorites.iter().copied() {
         if mixes.len() == MAX_MIXES {
             break;
         }
@@ -175,7 +180,10 @@ pub fn build(stats: &Stats, source: &[SourcePlaylist], day: u64) -> Vec<Mix> {
         let tracks: Vec<Track> = picked.into_iter().cloned().collect();
         let image = tracks.iter().find_map(|t| t.album.as_ref().and_then(|a| pick_image(&a.images, 300)).map(|i| i.url.clone()));
         let name = names.get(seed).copied().unwrap_or("Your");
-        mixes.push(Mix { seed: seed.to_owned(), name: format!("{name} Mix"), uri: format!("{MIX_PREFIX}{seed}"), tracks, image });
+        let in_cluster: Vec<&str> = favorites.iter().copied().filter(|a| cluster.contains(a)).collect();
+        let weight_sum = in_cluster.iter().map(|a| weight[a]).sum();
+        let favorite_names = in_cluster.iter().filter_map(|a| names.get(a)).map(|n| (*n).to_owned()).collect();
+        mixes.push(Mix { seed: seed.to_owned(), name: format!("{name} Mix"), uri: format!("{MIX_PREFIX}{seed}"), tracks, image, favorites: favorite_names, weight: weight_sum });
     }
     if let Some(daily) = daily_mix(&weight, &liked_uris, &source, &liked, day) {
         mixes.insert(0, daily);
@@ -224,7 +232,7 @@ fn daily_mix(weight: &HashMap<&str, f32>, liked_uris: &HashSet<&str>, source: &[
         return None;
     }
     let image = picked.iter().find_map(|t| t.album.as_ref().and_then(|a| pick_image(&a.images, 300)).map(|i| i.url.clone()));
-    Some(Mix { seed: DAILY_SEED.into(), name: "Daily Mix".into(), uri: format!("{MIX_PREFIX}{DAILY_SEED}"), tracks: picked, image })
+    Some(Mix { seed: DAILY_SEED.into(), name: "Daily Mix".into(), uri: format!("{MIX_PREFIX}{DAILY_SEED}"), tracks: picked, image, favorites: Vec::new(), weight: 0.0 })
 }
 
 const CACHE_FILE: &str = "mix-source.json";
@@ -309,6 +317,16 @@ mod tests {
         assert!(mixes[0].tracks.iter().all(|t| !t.uri.starts_with("spotify:track:x")));
         assert_eq!(mixes[1].name, "X Mix");
         assert!(is_mix(&mixes[1].uri));
+    }
+
+    #[test]
+    fn a_mix_knows_the_favorites_of_its_scene() {
+        let mixes = clusters(&stats(&["a", "x", "b", "c", "y"]), &library());
+        assert_eq!(mixes[0].favorites, ["A", "B", "C"]);
+        assert_eq!(mixes[1].favorites, ["X", "Y"]);
+        // The metal scene is heard more than the jazz one.
+        assert!(mixes[0].weight > mixes[1].weight && mixes[1].weight > 0.0);
+        assert!(build(&stats(&["a", "x"]), &library(), 1)[0].favorites.is_empty());
     }
 
     #[test]

@@ -119,9 +119,9 @@ The login needs the Client ID of a Spotify app (see Setup above; it is not a sec
 
 Settings has an Account section with "Log out..." (also in the command palette). After a second click it deletes the saved login, closes the window and starts it again with the login screen; the Client ID stays, so the next login is one click. Every account has its own listening history (`history-<id>.jsonl`); an existing `history.jsonl` goes to the first account that logs in. If Spotify cannot be reached for 4 seconds at start, the history falls back to the old shared file.
 
-### Home: new releases and the Friday reminder
+### Home: recently played and new releases and the Friday reminder
 
-Spotify does not hand its personal playlists (Release Radar, Discover Weekly, Daily Mixes) to other apps: they are not in the library list and not found by search, even when saved. So the home page of the Spotube themes builds a radar of its own, "New releases": the albums and singles of the artists you follow from the last four weeks, newest first (one request per followed artist, in the background). A green or accent colored "NEW" next to the title and a dot at "Browse" remind you from every Friday until you opened one of them, then they go away until the next Friday (`release-radar-seen` in `%APPDATA%\cr1tify`). "Liked Songs" is an entry of the menu, and clicking the number column of a track plays it right away (double-click works everywhere in the row).
+Spotify does not hand its personal playlists (Release Radar, Discover Weekly, Daily Mixes) to other apps: they are not in the library list and not found by search, even when saved. So the home page of the Spotube themes builds a radar of its own, "New releases": the albums and singles of the artists you follow from the last four weeks, newest first (one request per followed artist, in the background). A green or accent colored "NEW" next to the title and a dot at "Browse" remind you from every Friday until you opened one of them, then they go away until the next Friday (`release-radar-seen` in `%APPDATA%\cr1tify`). When Spotify limits the album endpoint (it answers "too many requests" for hours after many requests), the rest of the artists is asked through search instead. "Show all" next to the title (or "Open New releases" in the command palette) opens a list of the releases with the date and kind, for the last 4 weeks or 3 months, filtered by All, Albums & EPs and Singles. "Recently played" is the first row below what plays now: the songs the window saw you listen to last, with covers (a click plays it and the ones played before). "Liked Songs" is an entry of the menu, and clicking the number column of a track plays it right away (double-click works everywhere in the row).
 
 ### Built-in player (works without the Spotify app)
 
@@ -143,11 +143,15 @@ Under the equalizer there are two more switches for the built-in player. "Loudne
 
 ### Mixes made for you
 
-Spotify keeps its own mixes away from apps like this one, and artist objects no longer carry genres, so mixes of our own are built from what you collected: the start of your playlists (read once a day, kept in `mix-source.json`, one request per playlist, at most 30, and it stops at the first "too many requests"). Artists that sit in the same playlists belong together. For your favorite artists (top artists of the last 4 weeks, 6 months and all time) the home page section "Made for you" offers "<Artist> Mix": the songs of the playlists that artist is in, the ones you listen to most first, at most three songs of one artist and fifty in all. A mix opens like a playlist, plays from the song you pick, and "Save as playlist" makes a private playlist of it in your library.
+Spotify keeps its own mixes away from apps like this one, and artist objects no longer carry genres, so mixes of our own are built from what you collected: the start of your playlists and your liked songs (read once a day, kept in `mix-source.json`, one request per playlist, at most 30, four at a time, and it stops at the first "too many requests"; the home page shows yesterday's reading at once while the new one loads). Artists that sit in the same playlists belong together. For your favorite artists (top artists of the last 4 weeks, 6 months and all time) the home page section "Made for you" offers "<Artist> Mix": the songs of the playlists that artist is in, the ones you listen to most first, at most three songs of one artist and fifty in all. Liked songs of the artists in such a cluster join the mix and rank higher, and a song starts in one mix only. The "Daily Mix" comes first: a random pick of everything you collected (at most two songs of one artist), a different one every day. A mix opens like a playlist, plays from the song you pick, and "Save as playlist" makes a private playlist of it in your library, under a name you can change in the field next to the button.
+
+### Media keys and sleep timer
+
+The play/pause, next and previous keys of the keyboard control the window while it is in the background (a global hotkey; a key another program already holds stays with that program). The command palette has "Sleep timer" entries (15, 30 or 60 minutes): the music pauses when the time is up, and the same entry turns the timer off.
 
 ### Volume
 
-The last volume is kept in `volume.txt` in the config directory, and the built-in player starts with it instead of 50 %. The speaker icon next to the volume slider mutes the sound and brings the volume back with a second click; a muted volume (0) is not stored, so the player never starts silent.
+The last volume is kept in `volume.txt` in the config directory, and the built-in player starts with it instead of 50 %. The speaker icon next to the volume slider mutes the sound and brings the volume back with a second click; a muted volume (0) is not stored, so the player never starts silent. The mouse wheel over the slider changes the volume by 5.
 
 ### Now Playing and colors from the cover
 
@@ -220,11 +224,11 @@ The search field sits in the title bar and is always there, like in Spotify (`Ct
 
 ### Home, queue and statistics
 
-"Edit home" on the home page lets you move the sections (new releases, playlists, albums, artists, top artists, top tracks) up and down and hide the ones you do not need; the choice is kept in `home-layout.txt` in the config directory. The top sections are off by default.
+"Edit home" on the home page lets you move the sections (recently played, new releases, made for you, playlists, albums, artists, top artists, top tracks) up and down and hide the ones you do not need; the choice is kept in `home-layout.txt` in the config directory. The top sections are off by default.
 
 The Queue entry (or the queue icon in the player bar) opens a panel at the right edge with the song that plays and what comes next. It follows shuffle and repeat changes. Only one right panel is open at a time, so it closes the lyrics and the other way round. The repeat button has three states: off, all (highlighted) and one song (highlighted with a 1).
 
-Stats shows the numbers behind your taste: top tracks and artists for the last 4 weeks, 6 months and all time, your favorite genres and decades, how mainstream your favorites are and a short "type". The Wrapped page turns that into slides. Spotify's own Wrapped has no API, so this one is built from the same data it is made of (`/me/top/...` and `/me/player/recently-played`), and a button opens the official one in the browser. These endpoints need two permissions that older logins do not have; the page shows "Allow access" and logs in again once.
+Stats shows the numbers behind your taste: top tracks and artists for the last 4 weeks, 6 months and all time, your favorite genres (when Spotify sends none, "Your scenes" instead: the groups of artists that share your playlists, from the mixes) and decades, how mainstream your favorites are and a short "type". The Wrapped page turns that into slides. Spotify's own Wrapped has no API, so this one is built from the same data it is made of (`/me/top/...` and `/me/player/recently-played`), and a button opens the official one in the browser. These endpoints need two permissions that older logins do not have; the page shows "Allow access" and logs in again once.
 
 ### Audio output
 
