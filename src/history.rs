@@ -35,6 +35,9 @@ pub struct Entry {
     #[serde(default)]
     pub duration_ms: u64,
     pub listened_ms: u64,
+    /// The cover of the album (plays from before this field have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 struct Current {
@@ -44,6 +47,7 @@ struct Current {
     album: String,
     duration_ms: u64,
     listened_ms: u64,
+    image: Option<String>,
 }
 
 /// Watches what plays and turns it into [`Entry`] values.
@@ -73,6 +77,7 @@ impl Tracker {
             artists: t.artists.iter().map(|a| a.name.clone()).collect(),
             album: t.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
             duration_ms: t.duration_ms,
+            image: t.album.as_ref().and_then(|a| crate::models::pick_image(&a.images, 300)).map(|i| i.url.clone()),
             // The first observation of a song that is already playing counts one step.
             listened_ms: if playing { step.min(MAX_STEP_MS) } else { 0 },
         });
@@ -91,8 +96,18 @@ impl Tracker {
             album: c.album,
             duration_ms: c.duration_ms,
             listened_ms: c.listened_ms,
+            image: c.image,
         })
     }
+}
+
+/// The songs played last, newest first, each song once.
+pub fn recent(entries: &[Entry], limit: usize) -> Vec<&Entry> {
+    let mut seen = std::collections::HashSet::new();
+    let mut list: Vec<&Entry> = entries.iter().rev().filter(|e| seen.insert(e.uri.as_str())).collect();
+    list.sort_by_key(|e| std::cmp::Reverse(e.ts));
+    list.truncate(limit);
+    list
 }
 
 /// The account the history belongs to, once it is known.
@@ -342,7 +357,17 @@ mod tests {
             album: String::new(),
             duration_ms: 200_000,
             listened_ms,
+            image: None,
         }
+    }
+
+    #[test]
+    fn the_recent_songs_are_newest_first_and_each_song_once() {
+        let list = vec![entry(10, "a", &["x"], 60_000), entry(30, "b", &["x"], 60_000), entry(50, "a", &["x"], 60_000), entry(20, "c", &["y"], 60_000)];
+        let uris: Vec<&str> = recent(&list, 10).iter().map(|e| e.uri.as_str()).collect();
+        assert_eq!(uris, ["a", "b", "c"]);
+        assert_eq!(recent(&list, 2).len(), 2);
+        assert!(recent(&[], 5).is_empty());
     }
 
     #[test]

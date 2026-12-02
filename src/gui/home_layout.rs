@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub(super) enum HomeItem {
     /// The song that plays now (the Spotube layout shows that in the player bar instead).
     NowPlaying,
+    /// The songs played last, from the history of the window.
+    Recent,
     Radar,
     /// Mixes of our own, made from the genres the user listens to.
     Mixes,
@@ -19,8 +21,9 @@ pub(super) enum HomeItem {
 }
 
 impl HomeItem {
-    pub const ALL: [HomeItem; 8] = [
+    pub const ALL: [HomeItem; 9] = [
         HomeItem::NowPlaying,
+        HomeItem::Recent,
         HomeItem::Radar,
         HomeItem::Mixes,
         HomeItem::Playlists,
@@ -33,6 +36,7 @@ impl HomeItem {
     pub fn key(self) -> &'static str {
         match self {
             HomeItem::NowPlaying => "now-playing",
+            HomeItem::Recent => "recent",
             HomeItem::Radar => "new-releases",
             HomeItem::Mixes => "mixes",
             HomeItem::Playlists => "playlists",
@@ -46,6 +50,7 @@ impl HomeItem {
     pub fn title(self) -> &'static str {
         match self {
             HomeItem::NowPlaying => "Now playing",
+            HomeItem::Recent => "Recently played",
             HomeItem::Radar => "New releases",
             HomeItem::Mixes => "Made for you",
             HomeItem::Playlists => "Your playlists",
@@ -97,8 +102,14 @@ impl HomeLayout {
         }
         for item in HomeItem::ALL {
             if !items.iter().any(|(i, _)| *i == item) {
-                let after_radar = (item == HomeItem::Mixes).then(|| items.iter().position(|(i, _)| *i == HomeItem::Radar)).flatten();
-                match after_radar {
+                // A section a newer version added goes behind the one it belongs to.
+                let anchor = match item {
+                    HomeItem::Mixes => Some(HomeItem::Radar),
+                    HomeItem::Recent => Some(HomeItem::NowPlaying),
+                    _ => None,
+                };
+                let after = anchor.and_then(|a| items.iter().position(|(i, _)| *i == a));
+                match after {
                     Some(at) => items.insert(at + 1, (item, item.shown_by_default())),
                     None => items.push((item, item.shown_by_default())),
                 }
@@ -177,7 +188,7 @@ mod tests {
         layout.toggle(6);
         let again = HomeLayout::parse(&layout.to_text());
         assert_eq!(again, layout);
-        assert_eq!(order(&again)[..2], ["new-releases", "now-playing"]);
+        assert_eq!(order(&again)[..2], ["recent", "now-playing"]);
         assert!(!again.shows(HomeItem::NowPlaying));
     }
 
@@ -202,7 +213,7 @@ artists
 !top-artists
 !top-tracks
 ");
-        assert_eq!(order(&layout)[..4], ["now-playing", "new-releases", "mixes", "playlists"]);
+        assert_eq!(order(&layout)[..5], ["now-playing", "recent", "new-releases", "mixes", "playlists"]);
         assert!(layout.shows(HomeItem::Mixes));
     }
 

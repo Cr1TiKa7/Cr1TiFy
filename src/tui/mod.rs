@@ -343,28 +343,57 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
             {
                 return Ok(Some(Msg::MixSource(std::sync::Arc::new(list.clone()))));
             }
-            // One request per playlist: stop at the first "too many requests".
-            let mut found = Vec::new();
-            let mut complete = true;
+            // Four readers work through the playlists side by side, a fifth one reads the
+            // liked songs. All stop at the first "too many requests".
+            const READERS: usize = 4;
             let debug = std::env::var_os("CR1TIFY_DEBUG").is_some();
-            for (id, name) in playlists {
-                let result = client.playlist_items(&id, PAGE, 0).await;
-                if debug {
-                    match &result {
-                        Ok(page) => eprintln!("mix source: {name}: {} entries", page.items.len()),
-                        Err(e) => eprintln!("mix source: {name}: {e}"),
+            let limited = std::sync::atomic::AtomicBool::new(false);
+            let read = |worker: usize| {
+                let (playlists, limited) = (&playlists, &limited);
+                async move {
+                    let mut done = Vec::new();
+                    for (index, (id, name)) in playlists.iter().enumerate().skip(worker).step_by(READERS) {
+                        if limited.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        let result = client.playlist_items(id, PAGE, 0).await;
+                        if debug {
+                            match &result {
+                                Ok(page) => eprintln!("mix source: {name}: {} entries", page.items.len()),
+                                Err(e) => eprintln!("mix source: {name}: {e}"),
+                            }
+                        }
+                        match result {
+                            Ok(page) => done.push((index, crate::mixes::SourcePlaylist { name: name.clone(), tracks: page.items.into_iter().filter_map(|i| i.item).collect(), liked: false })),
+                            Err(Error::RateLimited(_)) => {
+                                limited.store(true, std::sync::atomic::Ordering::Relaxed);
+                                break;
+                            }
+                            // A playlist that cannot be read is left out.
+                            Err(_) => {}
+                        }
+                    }
+                    done
+                }
+            };
+            let liked = async {
+                let mut tracks = Vec::new();
+                for offset in [0, PAGE] {
+                    match client.saved_tracks(PAGE, offset).await {
+                        Ok(page) => tracks.extend(page.items.into_iter().map(|s| s.track)),
+                        Err(_) => break,
                     }
                 }
-                match result {
-                    Ok(page) => found.push(crate::mixes::SourcePlaylist { name, tracks: page.items.into_iter().filter_map(|i| i.item).collect() }),
-                    Err(Error::RateLimited(_)) => {
-                        complete = false;
-                        break;
-                    }
-                    // A playlist that cannot be read is left out.
-                    Err(_) => {}
-                }
+                tracks
+            };
+            let (a, b, c, d, liked) = tokio::join!(read(0), read(1), read(2), read(3), liked);
+            let mut lists: Vec<(usize, crate::mixes::SourcePlaylist)> = [a, b, c, d].into_iter().flatten().collect();
+            lists.sort_by_key(|(index, _)| *index);
+            let mut found: Vec<crate::mixes::SourcePlaylist> = lists.into_iter().map(|(_, list)| list).collect();
+            if !liked.is_empty() {
+                found.push(crate::mixes::SourcePlaylist { name: "Liked Songs".into(), tracks: liked, liked: true });
             }
+            let complete = !limited.load(std::sync::atomic::Ordering::Relaxed);
             if complete {
                 crate::mixes::save_cache(today, &found);
             } else if found.is_empty() {

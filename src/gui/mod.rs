@@ -614,6 +614,8 @@ struct GuiApp {
     /// Our own mixes and what they were made of (see `refresh_mixes`).
     mixes: Arc<Vec<crate::mixes::Mix>>,
     mixes_key: (usize, usize),
+    /// The name for the playlist a mix is saved as, and the mix it is for.
+    mix_name: (String, String),
     /// Whether the playlists for the mixes were asked for.
     mix_source_asked: bool,
     /// The chips above the discography of an artist.
@@ -755,6 +757,7 @@ impl GuiApp {
             mixes: Arc::new(Vec::new()),
             mixes_key: (0, 0),
             mix_source_asked: false,
+            mix_name: (String::new(), String::new()),
             volume_before_mute: None,
             disco: artist_view::Disco::default(),
             list_filter_key: String::new(),
@@ -1618,8 +1621,17 @@ impl GuiApp {
                         }));
                     }
                     if is_mix {
-                        if ui.button("Save as playlist").on_hover_text("Makes a private playlist of these songs in your library").clicked() {
-                            actions.push(Action::SaveMix { name: view.name.clone(), uris: view.tracks.iter().map(|t| t.uri.clone()).collect() });
+                        // The name of the new playlist, the one of the mix (and the day, as a daily mix is a new one every day) until changed.
+                        if self.mix_name.0 != view.uri {
+                            let (y, m, d) = crate::history::civil_from_days(crate::release_radar::today() as i64);
+                            let name = if view.uri.ends_with(crate::mixes::DAILY_SEED) { format!("{} {y}-{m:02}-{d:02}", view.name) } else { view.name.clone() };
+                            self.mix_name = (view.uri.clone(), name);
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut self.mix_name.1).desired_width(170.0).hint_text("Playlist name"));
+                        let name = self.mix_name.1.trim().to_owned();
+                        let save = ui.add_enabled(!name.is_empty(), egui::Button::new("Save as playlist")).on_hover_text("Makes a private playlist of these songs in your library");
+                        if save.clicked() {
+                            actions.push(Action::SaveMix { name, uris: view.tracks.iter().map(|t| t.uri.clone()).collect() });
                         }
                     } else if view.tab != Tab::Albums && ui.button("Find duplicates").clicked() {
                         find_duplicates = true;
@@ -3214,8 +3226,8 @@ mod tests {
             for edit in [false, true] {
                 gui.home_edit = edit;
                 gui.home = HomeLayout::default();
-                gui.home.toggle(6);
                 gui.home.toggle(7);
+                gui.home.toggle(8);
                 frame(&mut gui, &ctx);
                 frame(&mut gui, &ctx);
             }
@@ -3223,7 +3235,7 @@ mod tests {
         // The statistics sections are asked for when they are shown and nothing is loaded.
         let mut gui = self::gui();
         gui.home = HomeLayout::default();
-        gui.home.toggle(6);
+        gui.home.toggle(7);
         gui.app.tab = Tab::Playing;
         frame(&mut gui, &ctx);
         assert!(matches!(gui.app.stats, crate::tui::app::StatsState::Loading));

@@ -9,6 +9,8 @@ use crate::tui::app::StatsState;
 
 /// How many playlists the mixes are made of.
 const MIX_PLAYLISTS: usize = 30;
+/// How many songs "Recently played" offers.
+const RECENT_SONGS: usize = 20;
 
 /// The time range the top sections of the home page show.
 const HOME_RANGE: Range = Range::Months6;
@@ -54,8 +56,18 @@ impl GuiApp {
         // The mixes are made of the start of the playlists: read them once the list is there.
         if self.home.shows(HomeItem::Mixes) && self.app.mix_source.is_none() && !self.mix_source_asked && !self.app.playlists.is_empty() && !cfg!(test) {
             self.mix_source_asked = true;
-            let playlists = self.app.playlists.iter().filter_map(|p| Some((p.id.clone()?, p.name.clone()))).take(MIX_PLAYLISTS).collect();
-            actions.push(Action::LoadMixSource { playlists });
+            // What an earlier day read is there at once, a newer reading replaces it.
+            let fresh = match crate::mixes::load_cache() {
+                Some((day, list)) => {
+                    self.app.apply(Msg::MixSource(std::sync::Arc::new(list)));
+                    day == crate::release_radar::today()
+                }
+                None => false,
+            };
+            if !fresh {
+                let playlists = self.app.playlists.iter().filter_map(|p| Some((p.id.clone()?, p.name.clone()))).take(MIX_PLAYLISTS).collect();
+                actions.push(Action::LoadMixSource { playlists });
+            }
         }
         let wants_stats = self.home.shows(HomeItem::TopArtists) || self.home.shows(HomeItem::TopTracks) || self.home.shows(HomeItem::Mixes);
         if wants_stats && matches!(self.app.stats, StatsState::Idle) {
@@ -142,7 +154,7 @@ impl GuiApp {
             return;
         }
         self.mixes_key = key;
-        self.mixes = std::sync::Arc::new(crate::mixes::build(stats, source));
+        self.mixes = std::sync::Arc::new(crate::mixes::build(stats, source, crate::release_radar::today()));
         if std::env::var_os("CR1TIFY_DEBUG").is_some() {
             eprintln!("mixes: {} made of {} playlists", self.mixes.len(), source.len());
         }
@@ -167,6 +179,10 @@ impl GuiApp {
         Some(match item {
             HomeItem::NowPlaying => return None,
             HomeItem::Radar => radar_cards(&self.app),
+            HomeItem::Recent => crate::history::recent(&self.history, RECENT_SONGS)
+                .into_iter()
+                .map(|e| Card { title: e.name.clone(), subtitle: e.artists.join(", "), uri: e.uri.clone(), image: e.image.clone() })
+                .collect(),
             HomeItem::Mixes => self
                 .mixes
                 .iter()
@@ -223,10 +239,18 @@ impl GuiApp {
         }
         let cols = self.card_columns(ui.available_width());
         let h = self.card_height();
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        // The mixes are all there, in as many rows as they need, the rest is one row.
+        let rows = if item == HomeItem::Mixes { cards.len().div_ceil(cols) } else { 1 };
         let round = matches!(item, HomeItem::Artists | HomeItem::TopArtists);
-        for (i, card) in cards.iter().take(cols).enumerate() {
-            let rect = self.card_rect(row, i);
+        let mut row = Rect::NOTHING;
+        for (i, card) in cards.iter().enumerate().take(rows * cols) {
+            if i % cols == 0 {
+                if i > 0 {
+                    ui.add_space(CARD_GAP);
+                }
+                row = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover()).0;
+            }
+            let rect = self.card_rect(row, i % cols);
             // The id has to differ between the rows.
             let event = self.card(ui, rect, n * 1000 + i, card, round);
             let Some(event) = event else { continue };
@@ -236,6 +260,11 @@ impl GuiApp {
                     if let Some(mix) = self.mixes.iter().find(|m| m.uri == card.uri) {
                         actions.push(Action::Play(PlayTarget::Uris(mix.tracks.iter().map(|t| t.uri.clone()).collect())));
                     }
+                }
+                // The song and the ones played before it, one after the other.
+                (CardEvent::Open | CardEvent::Play, HomeItem::Recent) => {
+                    let uris = cards.iter().skip(i).map(|c| c.uri.clone()).collect();
+                    actions.push(Action::Play(PlayTarget::Uris(uris)));
                 }
                 (CardEvent::Open, HomeItem::Playlists) => actions.extend(self.open_playlist(i)),
                 (CardEvent::Open, HomeItem::Albums) => actions.extend(self.open_album(i)),
