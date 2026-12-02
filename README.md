@@ -110,6 +110,10 @@ The window starts its own Spotify Connect device named "Cr1TiFy" and plays the a
 - Track lists: double-click plays, right-click gives Play, Add to queue, Like, Unlike. Long lists load the next page when you scroll to the end.
 - Player bar: cover, title, a heart that shows and toggles whether the track is liked, shuffle, previous, play/pause, next, repeat, seek slider, queue, device picker and volume. `space` toggles play and pause, `Ctrl` with left or right skips, `Ctrl` with up or down changes the volume.
 
+### Equalizer
+
+Settings (the gear) has an equalizer for the built-in player: ten bands from 32 Hz to 16 kHz and a preamp, each plus or minus 12 dB. Pick a preset (Flat, Bass Boost, Treble Boost, Vocal, Rock, Pop, Electronic, Hip-Hop, Acoustic, Classical, Loudness, Late Night), move the sliders, then "Save as" to keep your own preset. A preset of your own can be changed ("Save changes") and deleted; the built-in ones stay as they are. The equalizer is off until you tick it, and what you dialed in is kept for the next start (`eq.json` and `eq-presets.json` in `%APPDATA%\cr1tify`). It works through Web Audio filters in the player page (with a limiter against clipping), so it only affects the audio of the built-in player, not other Spotify devices.
+
 ### Lyrics
 
 The microphone button in the player bar (and "Lyrics" in the sidebar of the Spotube themes) opens the lyrics page, like in the Spotify app: big lines on a colored background, the line that is sung now is bright and stays near the middle, the others are dimmed. Click a line to jump to it, scroll with the mouse wheel to look around (it follows the song again after a few seconds), `Esc` closes the page. Spotify's own lyrics come from a private API, so the lyrics are fetched from [LRCLIB](https://lrclib.net), a free open database without an account. It is asked for the title, artist, album and length of the song, and only when you open the page. Songs it does not know show "No lyrics found".

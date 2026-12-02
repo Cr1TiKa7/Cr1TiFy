@@ -8,6 +8,7 @@
 //! the same [`Action`]s are executed against the API in background tasks, and the answers
 //! come back as [`Msg`]. This module draws that state and turns clicks into calls on [`App`].
 
+mod eq_view;
 mod icons;
 mod lyrics_view;
 pub mod theme;
@@ -400,6 +401,14 @@ struct GuiApp {
     lyrics_key: Option<String>,
     lyrics_scroll: f32,
     lyrics_free_until: Option<Instant>,
+    /// The equalizer values shared with the player page, your own presets and the text fields.
+    eq: crate::webplayer::SharedEq,
+    eq_presets: Vec<crate::equalizer::Preset>,
+    eq_name: String,
+    eq_message: Option<String>,
+    eq_dirty: Option<Instant>,
+    /// Where the equalizer is saved. `None` in tests, which must not touch the real files.
+    eq_dir: Option<PathBuf>,
     /// The app icon as a texture, for the brand row of the Spotube sidebar.
     brand: Option<egui::TextureHandle>,
     /// The notice being shown and since when, to remove it after a while.
@@ -423,6 +432,9 @@ impl GuiApp {
             eprintln!("theme {}: {w}", theme.name);
         }
         let (lyrics_tx, lyrics_rx) = mpsc::unbounded_channel();
+        let eq_dir = if cfg!(test) { None } else { crate::equalizer::config_dir() };
+        let eq_settings = eq_dir.as_deref().map(crate::equalizer::load_settings).unwrap_or_default();
+        let eq_presets = eq_dir.as_deref().map(crate::equalizer::load_user_presets).unwrap_or_default();
         let mut this = Self {
             app: App::new(),
             client,
@@ -448,6 +460,12 @@ impl GuiApp {
             lyrics_key: None,
             lyrics_scroll: 0.0,
             lyrics_free_until: None,
+            eq: Arc::new(std::sync::Mutex::new(eq_settings)),
+            eq_presets,
+            eq_name: String::new(),
+            eq_message: None,
+            eq_dirty: None,
+            eq_dir,
             brand: None,
             toast_since: None,
             player_url: None,
@@ -462,7 +480,7 @@ impl GuiApp {
         ]);
         if built_in_player {
             let tx = this.tx.clone();
-            this.player_url = Some(crate::webplayer::spawn(this.client.clone(), move |notice| {
+            this.player_url = Some(crate::webplayer::spawn(this.client.clone(), this.eq.clone(), move |notice| {
                 let _ = tx.send(match notice {
                     crate::webplayer::Notice::Info(text) => Msg::Notice(text),
                     crate::webplayer::Notice::Error(text) => Msg::Error(text),
@@ -647,6 +665,7 @@ impl GuiApp {
         let ctx = ui.ctx().clone();
         self.pump(&ctx);
         self.collect_lyrics();
+        self.flush_eq();
         self.sync_texture(&ctx);
         self.check_theme_reload();
         if self.theme_dirty {
@@ -1836,19 +1855,22 @@ impl GuiApp {
         }
         let mut open = true;
         let mut chosen = None;
-        egui::Window::new("Theme")
+        egui::Window::new("Settings")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::LEFT_BOTTOM, [250.0, -110.0])
+            .anchor(Align2::CENTER_CENTER, [0.0, -24.0])
             .show(ctx, |ui| {
-                for (i, source) in self.sources.iter().enumerate() {
-                    let label = if source.path.is_some() { format!("{} (file)", source.name) } else { source.name.clone() };
-                    if ui.selectable_label(i == self.source, label).clicked() {
-                        chosen = Some(i);
+                ui.label(rich("Theme", 15.0, ui.visuals().strong_text_color()));
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (i, source) in self.sources.iter().enumerate() {
+                        let label = if source.path.is_some() { format!("{} (file)", source.name) } else { source.name.clone() };
+                        if ui.selectable_label(i == self.source, label).clicked() {
+                            chosen = Some(i);
+                        }
                     }
-                }
-                ui.separator();
+                });
                 match theme::user_dir() {
                     Some(dir) => ui.label(rich(format!("Own themes: {}", dir.display()), 12.0, Color32::GRAY)),
                     None => ui.label(rich("No config directory for own themes", 12.0, Color32::GRAY)),
@@ -1856,6 +1878,12 @@ impl GuiApp {
                 if !self.theme.warnings.is_empty() {
                     ui.label(rich(format!("{} warnings, see the console", self.theme.warnings.len()), 12.0, Color32::LIGHT_RED));
                 }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.label(rich("Equalizer", 15.0, ui.visuals().strong_text_color()));
+                ui.add_space(4.0);
+                self.draw_equalizer(ui);
             });
         self.show_settings = open;
         if let Some(i) = chosen {
@@ -1941,6 +1969,7 @@ fn build_player_view(frame: &eframe::Frame, url: &str) -> std::result::Result<wr
     let context = Box::leak(Box::new(WebContext::new(data_dir)));
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(url)
+        .with_initialization_script(crate::webplayer::hook_script(&format!("{url}status"), &format!("{url}eq")))
         .with_bounds(wry::Rect {
             position: LogicalPosition::new(0, 0).into(),
             size: LogicalSize::new(1, 1).into(),
@@ -2173,6 +2202,47 @@ mod tests {
         // The corners are transparent (rounded square), the middle is not.
         assert_eq!(icon.rgba[3], 0);
         assert_eq!(icon.rgba[(128 * 256 + 128) * 4 + 3], 255);
+    }
+
+    #[tokio::test]
+    async fn the_equalizer_draws_saves_and_manages_presets() {
+        use crate::equalizer::{self, Settings};
+        let dir = std::env::temp_dir().join(format!("cr1tify-gui-eq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        gui.eq_dir = Some(dir.clone());
+        gui.show_settings = true;
+        for index in 0..gui.sources.len() {
+            gui.set_theme(index);
+            frame(&mut gui, &ctx);
+            frame(&mut gui, &ctx);
+        }
+        // Changes reach the shared state at once and the disk after a moment.
+        gui.set_eq_settings(Settings { enabled: true, preamp: -3.0, gains: [4.0; 10], preset: "Custom".into() });
+        gui.flush_eq();
+        assert!(!dir.join("eq.json").exists(), "not yet, the value may still change");
+        gui.eq_dirty = Some(Instant::now() - Duration::from_secs(2));
+        gui.flush_eq();
+        assert_eq!(equalizer::load_settings(&dir).gains, [4.0; 10]);
+        assert!(gui.eq.lock().unwrap().enabled);
+        frame(&mut gui, &ctx);
+
+        // Presets of your own: save, refuse built-in and empty names, replace, delete.
+        assert!(gui.save_preset_as("Mine").is_ok());
+        assert_eq!(gui.eq_settings().preset, "Mine");
+        assert!(gui.save_preset_as("Rock").is_err() && gui.save_preset_as("  ").is_err());
+        gui.set_eq_settings(Settings { gains: [1.0; 10], ..gui.eq_settings() });
+        assert!(gui.save_preset_as("Mine").is_ok());
+        let saved = equalizer::load_user_presets(&dir);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].gains, [1.0; 10]);
+        frame(&mut gui, &ctx);
+        gui.delete_preset("Mine");
+        assert!(equalizer::load_user_presets(&dir).is_empty());
+        assert_eq!(gui.eq_settings().preset, "Custom");
+        frame(&mut gui, &ctx);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

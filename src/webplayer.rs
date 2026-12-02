@@ -91,6 +91,70 @@ struct StatusBody {
     device_id: Option<String>,
 }
 
+/// The equalizer settings the window edits and the player page polls.
+pub type SharedEq = Arc<std::sync::Mutex<crate::equalizer::Settings>>;
+
+/// Script that runs in every frame of the player view, including the SDK's own iframe where
+/// the audio element lives. It puts the equalizer between that element and the speakers:
+/// preamp, ten filters and a limiter, with the values polled from `eq_url`. When the
+/// equalizer is off the audio goes straight to the speakers. The iframe is another origin,
+/// so it reports with `no-cors` and `eq_url` answers with a CORS header.
+pub fn hook_script(status_url: &str, eq_url: &str) -> String {
+    let bands = crate::equalizer::BANDS.map(|b| b.to_string()).join(",");
+    HOOK.replace("__STATUS__", status_url).replace("__EQ__", eq_url).replace("__BANDS__", &bands)
+}
+
+const HOOK: &str = r#"(() => {
+  const statusUrl = '__STATUS__', eqUrl = '__EQ__', freqs = [__BANDS__];
+  const send = o => fetch(statusUrl, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ kind: 'debug', text: JSON.stringify(o) }) }).catch(() => {});
+  const hooked = new WeakSet();
+  const origPlay = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    if (!hooked.has(this)) { hooked.add(this); try { attach(this); } catch (e) { send({ eqError: String(e) }); } }
+    return origPlay.apply(this, arguments);
+  };
+  function attach(el) {
+    const ctx = new AudioContext();
+    const src = ctx.createMediaElementSource(el);
+    const pre = ctx.createGain();
+    const filters = freqs.map((f, i) => {
+      const n = ctx.createBiquadFilter();
+      n.type = i === 0 ? 'lowshelf' : i === freqs.length - 1 ? 'highshelf' : 'peaking';
+      n.frequency.value = f; n.Q.value = 1.1; n.gain.value = 0;
+      return n;
+    });
+    // Catches the peaks a boost can create, so they do not clip.
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -2; limiter.knee.value = 0; limiter.ratio.value = 20;
+    limiter.attack.value = 0.003; limiter.release.value = 0.12;
+    pre.connect(filters[0]);
+    filters.forEach((n, i) => { if (i) filters[i - 1].connect(n); });
+    filters[filters.length - 1].connect(limiter);
+    limiter.connect(ctx.destination);
+    let on = null, last = '';
+    const route = enabled => {
+      if (enabled === on) return;
+      on = enabled;
+      src.disconnect();
+      src.connect(enabled ? pre : ctx.destination);
+    };
+    route(false);
+    const poll = () => fetch(eqUrl, { cache: 'no-store' }).then(r => r.json()).then(s => {
+      const key = JSON.stringify(s);
+      if (key !== last) {
+        last = key;
+        pre.gain.setTargetAtTime(Math.pow(10, s.preamp / 20), ctx.currentTime, 0.03);
+        filters.forEach((n, i) => n.gain.setTargetAtTime(s.gains[i] || 0, ctx.currentTime, 0.03));
+        route(!!s.enabled);
+        send({ eq: s.enabled ? s.preset : 'off' });
+      }
+    }).catch(() => {});
+    poll();
+    setInterval(poll, 400);
+    send({ eqReady: true, frame: location.hostname, mediaKeys: !!el.mediaKeys });
+  }
+})();"#;
+
 /// One parsed HTTP request.
 #[derive(Debug, PartialEq, Eq)]
 struct Request {
@@ -149,15 +213,16 @@ fn response(status: &str, content_type: &str, body: &str) -> Vec<u8> {
 struct Server {
     listener: TcpListener,
     secret: String,
+    eq: SharedEq,
 }
 
 impl Server {
-    async fn bind() -> Result<Self> {
+    async fn bind(eq: SharedEq) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let secret: String = (0..24)
             .map(|_| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[rand::rng().random_range(0..36)]))
             .collect();
-        Ok(Self { listener, secret })
+        Ok(Self { listener, secret, eq })
     }
 
     fn url(&self) -> Result<String> {
@@ -170,9 +235,9 @@ impl Server {
         let prefix = format!("/p/{}/", self.secret);
         loop {
             let Ok((stream, _)) = self.listener.accept().await else { break };
-            let (client, notify, prefix) = (client.clone(), notify.clone(), prefix.clone());
+            let (client, notify, prefix, eq) = (client.clone(), notify.clone(), prefix.clone(), self.eq.clone());
             tokio::spawn(async move {
-                let _ = handle(stream, &prefix, &client, &*notify).await;
+                let _ = handle(stream, &prefix, &client, &*notify, &eq).await;
             });
         }
     }
@@ -183,6 +248,7 @@ async fn handle(
     prefix: &str,
     client: &Client,
     notify: &(dyn Fn(Notice) + Send + Sync),
+    eq: &SharedEq,
 ) -> std::io::Result<()> {
     let mut buf = Vec::new();
     let request = loop {
@@ -200,11 +266,11 @@ async fn handle(
             _ => return stream.write_all(&response("400 Bad Request", "text/plain", "bad request")).await,
         }
     };
-    let reply = route(&request, prefix, client, notify).await;
+    let reply = route(&request, prefix, client, notify, eq).await;
     stream.write_all(&reply).await
 }
 
-async fn route(req: &Request, prefix: &str, client: &Client, notify: &(dyn Fn(Notice) + Send + Sync)) -> Vec<u8> {
+async fn route(req: &Request, prefix: &str, client: &Client, notify: &(dyn Fn(Notice) + Send + Sync), eq: &SharedEq) -> Vec<u8> {
     // A page of another site must not be able to reach the token through a rebinding trick.
     if !req.host.starts_with("127.0.0.1") {
         return response("403 Forbidden", "text/plain", "forbidden");
@@ -218,6 +284,15 @@ async fn route(req: &Request, prefix: &str, client: &Client, notify: &(dyn Fn(No
             Ok(token) => response("200 OK", "application/json", &serde_json::json!({ "access_token": token }).to_string()),
             Err(e) => response("500 Internal Server Error", "text/plain", &e.to_string()),
         },
+        ("GET", "eq") => {
+            let settings = eq.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let body = serde_json::to_string(&settings).unwrap_or_else(|_| "{}".into());
+            // The SDK frame is another origin and has to be allowed to read this.
+            let mut reply = response("200 OK", "application/json", &body);
+            let head_end = reply.windows(2).position(|w| w == b"\r\n").unwrap_or(0);
+            reply.splice(head_end + 2..head_end + 2, b"Access-Control-Allow-Origin: *\r\n".iter().copied());
+            reply
+        }
         ("POST", "status") => {
             if let Ok(status) = serde_json::from_slice::<StatusBody>(&req.body) {
                 apply_status(status, client, notify);
@@ -246,11 +321,11 @@ fn apply_status(status: StatusBody, client: &Client, notify: &(dyn Fn(Notice) + 
 /// Starts the player's local server in the background. The returned channel yields the page
 /// URL as soon as the server listens; the window shows it in a hidden web view (see
 /// [`crate::gui`]), so there is just one window. Progress and problems go to `notify`.
-pub fn spawn(client: Arc<Client>, notify: impl Fn(Notice) + Send + Sync + 'static) -> std::sync::mpsc::Receiver<String> {
+pub fn spawn(client: Arc<Client>, eq: SharedEq, notify: impl Fn(Notice) + Send + Sync + 'static) -> std::sync::mpsc::Receiver<String> {
     let (url_tx, url_rx) = std::sync::mpsc::channel();
     tokio::spawn(async move {
         let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(notify);
-        if let Err(e) = run(client, notify.clone(), url_tx).await {
+        if let Err(e) = run(client, eq, notify.clone(), url_tx).await {
             notify(Notice::Error(e.to_string()));
         }
     });
@@ -259,11 +334,12 @@ pub fn spawn(client: Arc<Client>, notify: impl Fn(Notice) + Send + Sync + 'stati
 
 async fn run(
     client: Arc<Client>,
+    eq: SharedEq,
     notify: Arc<dyn Fn(Notice) + Send + Sync>,
     url_tx: std::sync::mpsc::Sender<String>,
 ) -> Result<()> {
     notify(Notice::Info("Starting the built-in player...".into()));
-    let server = Server::bind().await?;
+    let server = Server::bind(eq).await?;
     let _ = url_tx.send(server.url()?);
     tokio::spawn(server.serve(client.clone(), notify.clone()));
     tokio::time::sleep(READY_TIMEOUT).await;
@@ -297,6 +373,14 @@ mod tests {
     }
 
     #[test]
+    fn the_hook_script_carries_the_urls_and_all_bands() {
+        let script = hook_script("http://127.0.0.1:1/p/x/status", "http://127.0.0.1:1/p/x/eq");
+        assert!(script.contains("'http://127.0.0.1:1/p/x/status'") && script.contains("'http://127.0.0.1:1/p/x/eq'"));
+        assert!(script.contains("freqs = [32,64,125,250,500,1000,2000,4000,8000,16000]"));
+        assert!(!script.contains("__"), "every placeholder is filled");
+    }
+
+    #[test]
     fn parses_requests_incrementally() {
         let raw = b"POST /p/x/status HTTP/1.1\r\nHost: 127.0.0.1:5\r\nContent-Length: 4\r\n\r\nabcd";
         assert_eq!(parse_request(&raw[..20]), Ok(None));
@@ -323,7 +407,8 @@ mod tests {
         let notices = Arc::new(Mutex::new(Vec::new()));
         let sink = notices.clone();
         let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(move |n| sink.lock().unwrap().push(n));
-        let server = Server::bind().await.unwrap();
+        let eq: SharedEq = Arc::new(std::sync::Mutex::new(crate::equalizer::Settings::default()));
+        let server = Server::bind(eq.clone()).await.unwrap();
         let url = server.url().unwrap();
         let port: u16 = url.split(':').nth(2).unwrap().split('/').next().unwrap().parse().unwrap();
         let secret = server.secret.clone();
@@ -335,6 +420,15 @@ mod tests {
 
         let token = request(port, &format!("GET /p/{secret}/token HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).await;
         assert!(token.contains(r#""access_token":"tok123""#), "{token}");
+
+        // The equalizer values are readable by the SDK frame (CORS) and follow the window.
+        eq.lock().unwrap().enabled = true;
+        eq.lock().unwrap().gains[0] = 6.0;
+        let eq_reply = request(port, &format!("GET /p/{secret}/eq HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).await;
+        assert!(eq_reply.starts_with("HTTP/1.1 200 OK"), "{eq_reply}");
+        assert!(eq_reply.contains("Access-Control-Allow-Origin: *"), "{eq_reply}");
+        assert!(eq_reply.contains(r#""enabled":true"#) && eq_reply.contains(r#""gains":[6.0,"#), "{eq_reply}");
+        assert!(!page.contains("Access-Control-Allow-Origin"), "only the equalizer values are open to other origins");
 
         // Wrong secret, wrong host: nothing is handed out.
         let wrong = request(port, &format!("GET /p/nope/token HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).await;

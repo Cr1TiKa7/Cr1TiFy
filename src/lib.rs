@@ -12,6 +12,7 @@
 
 pub mod auth;
 pub mod client;
+pub mod equalizer;
 pub mod error;
 #[cfg(feature = "gui")]
 pub mod gui;
