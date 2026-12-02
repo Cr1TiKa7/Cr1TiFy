@@ -85,6 +85,8 @@ Tabs: Playing, Playlists, Albums, Liked, Artists, Queue, Search. The Playing tab
 
 Long lists (Liked Songs, albums, artists, playlist and album tracks) load the next page of 50 when you scroll near the end.
 
+In the window, every song list shows the cover of the album, single or EP on the left. The title opens that release and each artist name opens the artist page. Liked Songs has a heart on every row that takes the song out of the library again. Above playlists, albums and Liked Songs a filter field (`Ctrl+F`) narrows the list down by title, artist or album while you type (it loads the rest of a long list for that); `Esc` or "Clear" empties it.
+
 ## Window (GUI)
 
 ```powershell
@@ -139,15 +141,21 @@ Settings (the gear, or "Settings" in the sidebar) is a page that scrolls: theme,
 
 Under the equalizer there are two more switches for the built-in player. "Loudness balance" (Off, Light, Normal, Strong) puts a compressor in front of the output that evens out quiet and loud passages, and "Limiter" keeps peaks from clipping (it is always on while the equalizer is on). Both are saved with the equalizer settings.
 
+### Volume
+
+The last volume is kept in `volume.txt` in the config directory, and the built-in player starts with it instead of 50 %.
+
 ### Now Playing and colors from the cover
 
-A click on the small cover in the player bar opens the Now Playing page: the big cover with title, artist and album, and the synced lyrics next to it when there are some (the same lookup and scrolling as the lyrics page). The page takes its colors from the cover. "Fullscreen" (or `F11`) fills the whole screen and hides the title bar, the sidebar and the queue; `Esc` or "Close" brings them back.
+A click on the small cover in the player bar opens the Now Playing page: the big cover with title, artist and album, and the synced lyrics next to it when there are some (the same lookup and scrolling as the lyrics page). The page takes its colors from the cover. The cover is read in the largest size Spotify has (640 pixels) and the soft backdrop of the glass theme is a smooth blur of it. "Fullscreen" (or `F11`) fills the whole screen and hides the title bar, the sidebar and the queue; `Esc` or "Close" brings them back.
 
 Settings has "Colors from the cover": the accent color and the background gradients of the pages and the lyrics follow the cover of the playing song (off by default, `gui-cover-colors.txt` in `%APPDATA%\cr1tify`). A theme can ask for it itself with `--cover-colors: on;`, and `--backdrop: cover;` paints the blurred cover behind the whole window. The built-in `glass` theme uses both: frosted, see-through panels over the cover.
 
 ### Artist page
 
-Clicking an artist (a card, a suggestion in the search, a row in the top artists) opens the artist page: round picture, genres, a play button, the five most popular songs and the discography (albums, singles, compilations) as cards that open or play the release. The popular songs come from the top tracks of the artist, or from a search when Spotify does not give that list to your app.
+Clicking an artist (a card, a suggestion in the search, a row in the top artists) opens the artist page: round picture, genres, a play button, the five most popular songs and the discography (albums, singles, compilations) as cards that open or play the release. The popular songs come from the top tracks of the artist, or from a search when Spotify does not give that list to your app. The same goes for the discography: when Spotify limits the releases endpoint for the app (it answers 429 for many hours after heavy use), the releases come from a search. Chips above the discography switch between All, Albums & EPs and Singles (a "single" with four songs or more counts as an EP).
+
+The new releases of the home page are asked for once a day only (the answer is kept in `release-radar-cache.json`), because that is one request per followed artist, and a stop at the first "too many requests" answer keeps the limit from lasting longer.
 
 ### Listening history
 

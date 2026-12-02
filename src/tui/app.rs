@@ -120,6 +120,8 @@ pub enum Action {
     LoadDevices,
     /// Moves playback to the device with this ID.
     Transfer { id: String, name: String },
+    /// Saves the songs of one of our own mixes as a new playlist of the user.
+    SaveMix { name: String, uris: Vec<String> },
 }
 
 impl Action {
@@ -146,6 +148,8 @@ pub enum Msg {
     Key(KeyEvent),
     Playback(Option<PlaybackState>),
     Playlists(Vec<Playlist>),
+    /// A mix was saved as a playlist: the new list of playlists.
+    SavedMix { name: String, playlists: Vec<Playlist> },
     /// A page of the tracks of a playlist or album shown on `tab`. `offset` is the
     /// raw entry count after this page, `append` is true for pages after the first one.
     DetailTracks {
@@ -889,6 +893,11 @@ impl App {
         match self.tab {
             Tab::Playlists | Tab::Albums if self.in_detail_view() => {
                 let view = self.detail_view().expect("checked by the guard");
+                // A mix of our own is no Spotify playlist: it plays as a list of songs.
+                if crate::mixes::is_mix(&view.uri) {
+                    let uris: Vec<String> = view.tracks.iter().skip(sel).map(|t| t.uri.clone()).collect();
+                    return if uris.is_empty() { Vec::new() } else { vec![Action::Play(PlayTarget::Uris(uris))] };
+                }
                 match view.tracks.get(sel) {
                     Some(t) if !t.uri.is_empty() => vec![Action::Play(PlayTarget::ContextAt {
                         context_uri: view.uri.clone(),
@@ -1046,6 +1055,10 @@ impl App {
                 self.keep_held(progress, same_track);
             }
             Msg::Playlists(list) => self.playlists = list,
+            Msg::SavedMix { name, playlists } => {
+                self.playlists = playlists;
+                self.status = Some(Status { text: format!("Saved \"{name}\" as a playlist"), error: false });
+            }
             Msg::DetailTracks { tab, name, uri, tracks, total, offset, append } => {
                 self.loading_more = false;
                 match &mut self.detail {
@@ -1640,6 +1653,35 @@ mod tests {
         app.handle_key(code(KeyCode::Esc));
         assert!(app.detail_view().is_none());
         assert_eq!(app.selection(), 1);
+    }
+
+    #[test]
+    fn a_mix_of_our_own_plays_as_a_list_of_songs_from_the_chosen_one() {
+        let mut app = App::new();
+        app.tab = Tab::Playlists;
+        app.apply(Msg::DetailTracks {
+            tab: Tab::Playlists,
+            name: "Metalcore Mix".into(),
+            uri: "cr1tify:mix:metalcore".into(),
+            tracks: vec![track("a"), track("b"), track("c")],
+            total: 3,
+            offset: 3,
+            append: false,
+        });
+        app.select(1);
+        assert_eq!(
+            app.activate(),
+            vec![Action::Play(PlayTarget::Uris(vec!["spotify:track:b".into(), "spotify:track:c".into()]))]
+        );
+        // All of it is loaded, so scrolling never asks for more.
+        assert!(app.load_more_near(2).is_empty());
+    }
+
+    #[test]
+    fn a_saved_mix_replaces_the_playlists_and_says_so() {
+        let mut app = App::new();
+        app.apply(Msg::SavedMix { name: "Jazz Mix".into(), playlists: Vec::new() });
+        assert!(app.status.as_ref().is_some_and(|s| !s.error && s.text.contains("Jazz Mix")));
     }
 
     #[test]

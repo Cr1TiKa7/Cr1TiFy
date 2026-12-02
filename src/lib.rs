@@ -18,6 +18,7 @@ pub mod error;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod lyrics;
+pub mod mixes;
 pub mod release_radar;
 pub mod history;
 pub mod stats;

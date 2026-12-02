@@ -47,7 +47,8 @@ impl GuiApp {
         let mut actions = Vec::new();
 
         // The statistics sections load their data the first time they are shown.
-        let wants_stats = self.home.shows(HomeItem::TopArtists) || self.home.shows(HomeItem::TopTracks);
+        self.refresh_mixes();
+        let wants_stats = self.home.shows(HomeItem::TopArtists) || self.home.shows(HomeItem::TopTracks) || self.home.shows(HomeItem::Mixes);
         if wants_stats && matches!(self.app.stats, StatsState::Idle) {
             self.app.stats = StatsState::Loading;
             actions.push(Action::LoadStats);
@@ -123,11 +124,42 @@ impl GuiApp {
         self.run(actions);
     }
 
+    /// Makes the mixes again when what they are made of changed (the statistics arrived, more
+    /// liked songs or followed artists were loaded).
+    pub(super) fn refresh_mixes(&mut self) {
+        let StatsState::Ready(stats) = &self.app.stats else { return };
+        let key = (std::sync::Arc::as_ptr(stats) as usize, self.app.liked.len(), self.app.artists.len());
+        if self.mixes_key == key {
+            return;
+        }
+        self.mixes_key = key;
+        self.mixes = std::sync::Arc::new(crate::mixes::build(stats, &self.app.liked, &self.app.artists));
+    }
+
+    /// Opens one of our own mixes as a list of songs, like a playlist.
+    pub(super) fn open_mix(&mut self, uri: &str) -> Vec<Action> {
+        let Some(mix) = self.mixes.iter().find(|m| m.uri == uri).cloned() else { return Vec::new() };
+        self.close_overlays();
+        self.library_tab = Tab::Playlists;
+        let actions = self.app.switch_tab(Tab::Playlists);
+        if let Some(image) = mix.image.clone() {
+            self.album_covers.insert(mix.uri.clone(), image);
+        }
+        let total = mix.tracks.len() as u32;
+        self.app.apply(Msg::DetailTracks { tab: Tab::Playlists, name: mix.name, uri: mix.uri, tracks: mix.tracks, total, offset: total, append: false });
+        actions
+    }
+
     /// The cards of a section, `None` for the ones that are not a row of cards.
-    fn section_cards(&self, item: HomeItem) -> Option<Vec<Card>> {
+    pub(super) fn section_cards(&self, item: HomeItem) -> Option<Vec<Card>> {
         Some(match item {
             HomeItem::NowPlaying => return None,
             HomeItem::Radar => radar_cards(&self.app),
+            HomeItem::Mixes => self
+                .mixes
+                .iter()
+                .map(|m| Card { title: m.name.clone(), subtitle: format!("{} songs from your listening", m.tracks.len()), uri: m.uri.clone(), image: m.image.clone() })
+                .collect(),
             HomeItem::Playlists => playlist_cards(&self.app),
             HomeItem::Albums => album_cards(&self.app),
             HomeItem::Artists => artist_cards(&self.app),
@@ -147,7 +179,7 @@ impl GuiApp {
         let muted = self.theme.color(&["muted"], Color32::GRAY);
         let cards = cards.unwrap_or_default();
         if cards.is_empty() {
-            let stats_section = matches!(item, HomeItem::TopArtists | HomeItem::TopTracks);
+            let stats_section = matches!(item, HomeItem::TopArtists | HomeItem::TopTracks | HomeItem::Mixes);
             if !stats_section {
                 ui.label(rich("Nothing here yet.", 13.0, muted));
                 return;
@@ -164,7 +196,12 @@ impl GuiApp {
                     ui.label(rich(format!("Could not load the statistics: {e}"), 13.0, muted));
                 }
                 StatsState::Ready(_) => {
-                    ui.label(rich("Spotify has no top items for you yet.", 13.0, muted));
+                    let text = if item == HomeItem::Mixes {
+                        "Not enough of your listening is known yet to make mixes."
+                    } else {
+                        "Spotify has no top items for you yet."
+                    };
+                    ui.label(rich(text, 13.0, muted));
                 }
                 _ => {
                     ui.label(rich("Loading...", 13.0, muted));
@@ -182,6 +219,12 @@ impl GuiApp {
             let event = self.card(ui, rect, n * 1000 + i, card, round);
             let Some(event) = event else { continue };
             match (event, item) {
+                (CardEvent::Open, HomeItem::Mixes) => actions.extend(self.open_mix(&card.uri)),
+                (CardEvent::Play, HomeItem::Mixes) => {
+                    if let Some(mix) = self.mixes.iter().find(|m| m.uri == card.uri) {
+                        actions.push(Action::Play(PlayTarget::Uris(mix.tracks.iter().map(|t| t.uri.clone()).collect())));
+                    }
+                }
                 (CardEvent::Open, HomeItem::Playlists) => actions.extend(self.open_playlist(i)),
                 (CardEvent::Open, HomeItem::Albums) => actions.extend(self.open_album(i)),
                 (CardEvent::Open, HomeItem::Artists | HomeItem::TopArtists) => {

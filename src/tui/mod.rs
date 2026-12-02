@@ -222,7 +222,10 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
         Action::Pause => client.pause(None).await?,
         Action::Next => client.next(None).await?,
         Action::Previous => client.previous(None).await?,
-        Action::SetVolume(v) => client.set_volume(v, None).await?,
+        Action::SetVolume(v) => {
+            crate::webplayer::save_volume(v);
+            client.set_volume(v, None).await?
+        }
         Action::Seek(ms) => client.seek(ms, None).await?,
         Action::SetShuffle(on) => client.set_shuffle(on, None).await?,
         Action::SetRepeat(mode) => client.set_repeat(mode, None).await?,
@@ -325,6 +328,14 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
         Action::CheckLiked(uri) => {
             let liked = client.in_library(std::slice::from_ref(&uri)).await?.first().copied().unwrap_or(false);
             return Ok(Some(Msg::LikedState { uri, liked }));
+        }
+        Action::SaveMix { name, uris } => {
+            let list = client.create_playlist(&name, false, Some("Made by Cr1TiFy from what you listen to")).await?;
+            if let Some(id) = list.id.as_deref() {
+                client.playlist_add(id, &uris).await?;
+            }
+            let page = client.my_playlists(PAGE, 0).await?;
+            return Ok(Some(Msg::SavedMix { name, playlists: page.items }));
         }
         Action::LoadMe => {
             let me = client.me().await?;

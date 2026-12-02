@@ -9,6 +9,8 @@ pub(super) enum HomeItem {
     /// The song that plays now (the Spotube layout shows that in the player bar instead).
     NowPlaying,
     Radar,
+    /// Mixes of our own, made from the genres the user listens to.
+    Mixes,
     Playlists,
     Albums,
     Artists,
@@ -17,9 +19,10 @@ pub(super) enum HomeItem {
 }
 
 impl HomeItem {
-    pub const ALL: [HomeItem; 7] = [
+    pub const ALL: [HomeItem; 8] = [
         HomeItem::NowPlaying,
         HomeItem::Radar,
+        HomeItem::Mixes,
         HomeItem::Playlists,
         HomeItem::Albums,
         HomeItem::Artists,
@@ -31,6 +34,7 @@ impl HomeItem {
         match self {
             HomeItem::NowPlaying => "now-playing",
             HomeItem::Radar => "new-releases",
+            HomeItem::Mixes => "mixes",
             HomeItem::Playlists => "playlists",
             HomeItem::Albums => "albums",
             HomeItem::Artists => "artists",
@@ -43,6 +47,7 @@ impl HomeItem {
         match self {
             HomeItem::NowPlaying => "Now playing",
             HomeItem::Radar => "New releases",
+            HomeItem::Mixes => "Made for you",
             HomeItem::Playlists => "Your playlists",
             HomeItem::Albums => "Saved albums",
             HomeItem::Artists => "Artists you follow",
@@ -75,7 +80,8 @@ impl Default for HomeLayout {
 
 impl HomeLayout {
     /// Reads the saved lines. Unknown lines are ignored, sections that are missing (a new
-    /// version added one) come last with their default.
+    /// version added one) come last with their default. The mixes come right after the new
+    /// releases, so that they are seen.
     pub fn parse(text: &str) -> Self {
         let mut items: Vec<(HomeItem, bool)> = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -91,7 +97,11 @@ impl HomeLayout {
         }
         for item in HomeItem::ALL {
             if !items.iter().any(|(i, _)| *i == item) {
-                items.push((item, item.shown_by_default()));
+                let after_radar = (item == HomeItem::Mixes).then(|| items.iter().position(|(i, _)| *i == HomeItem::Radar)).flatten();
+                match after_radar {
+                    Some(at) => items.insert(at + 1, (item, item.shown_by_default())),
+                    None => items.push((item, item.shown_by_default())),
+                }
             }
         }
         Self { items }
@@ -180,6 +190,20 @@ mod tests {
         // A section the file does not know yet comes last with its default.
         assert_eq!(layout.items.last().unwrap().0, HomeItem::TopTracks);
         assert_eq!(HomeLayout::parse(""), HomeLayout::default());
+    }
+
+    #[test]
+    fn the_mixes_of_an_older_file_come_after_the_new_releases() {
+        let layout = HomeLayout::parse("now-playing
+new-releases
+playlists
+albums
+artists
+!top-artists
+!top-tracks
+");
+        assert_eq!(order(&layout)[..4], ["now-playing", "new-releases", "mixes", "playlists"]);
+        assert!(layout.shows(HomeItem::Mixes));
     }
 
     #[test]

@@ -609,6 +609,9 @@ struct GuiApp {
     album_covers: HashMap<String, String>,
     /// The text in the filter field above a song list, and the list it belongs to.
     list_filter: String,
+    /// Our own mixes and what they were made of (see `refresh_mixes`).
+    mixes: Arc<Vec<crate::mixes::Mix>>,
+    mixes_key: (usize, usize, usize),
     /// The chips above the discography of an artist.
     disco: artist_view::Disco,
     list_filter_key: String,
@@ -745,6 +748,8 @@ impl GuiApp {
             playlist_retry: (Instant::now(), 0),
             album_covers: HashMap::new(),
             list_filter: String::new(),
+            mixes: Arc::new(Vec::new()),
+            mixes_key: (0, 0, 0),
             disco: artist_view::Disco::default(),
             list_filter_key: String::new(),
             confirm_logout: false,
@@ -1554,7 +1559,13 @@ impl GuiApp {
                 .find(|a| a.uri == view.uri)
                 .and_then(|a| image_url(&a.images))
                 .or_else(|| self.album_covers.get(&view.uri).cloned()),
-            _ => self.app.playlists.iter().find(|p| p.uri == view.uri).and_then(|p| image_url(&p.images)),
+            _ => self
+                .app
+                .playlists
+                .iter()
+                .find(|p| p.uri == view.uri)
+                .and_then(|p| image_url(&p.images))
+                .or_else(|| self.album_covers.get(&view.uri).cloned()),
         }
     }
 
@@ -1564,7 +1575,8 @@ impl GuiApp {
         let th = self.theme.clone();
         let title_st = th.style(&["title"], false);
         let muted = th.color(&["muted"], Color32::GRAY);
-        let kind = if view.tab == Tab::Albums { "ALBUM" } else { "PLAYLIST" };
+        let is_mix = crate::mixes::is_mix(&view.uri);
+        let kind = if view.tab == Tab::Albums { "ALBUM" } else if is_mix { "MIX" } else { "PLAYLIST" };
         let image = self.detail_image(&view);
         let mut actions = Vec::new();
         let mut find_duplicates = false;
@@ -1592,9 +1604,18 @@ impl GuiApp {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if self.round_play_button(ui, 44.0).clicked() {
-                        actions.push(Action::Play(PlayTarget::Context(view.uri.clone())));
+                        // A mix of our own is no Spotify context: it plays as a list of songs.
+                        actions.push(Action::Play(if is_mix {
+                            PlayTarget::Uris(view.tracks.iter().map(|t| t.uri.clone()).collect())
+                        } else {
+                            PlayTarget::Context(view.uri.clone())
+                        }));
                     }
-                    if view.tab != Tab::Albums && ui.button("Find duplicates").clicked() {
+                    if is_mix {
+                        if ui.button("Save as playlist").on_hover_text("Makes a private playlist of these songs in your library").clicked() {
+                            actions.push(Action::SaveMix { name: view.name.clone(), uris: view.tracks.iter().map(|t| t.uri.clone()).collect() });
+                        }
+                    } else if view.tab != Tab::Albums && ui.button("Find duplicates").clicked() {
                         find_duplicates = true;
                     }
                     if ui.button("Back").clicked() {
@@ -3148,8 +3169,8 @@ mod tests {
             for edit in [false, true] {
                 gui.home_edit = edit;
                 gui.home = HomeLayout::default();
-                gui.home.toggle(5);
                 gui.home.toggle(6);
+                gui.home.toggle(7);
                 frame(&mut gui, &ctx);
                 frame(&mut gui, &ctx);
             }
@@ -3157,11 +3178,33 @@ mod tests {
         // The statistics sections are asked for when they are shown and nothing is loaded.
         let mut gui = self::gui();
         gui.home = HomeLayout::default();
-        gui.home.toggle(5);
+        gui.home.toggle(6);
         gui.app.tab = Tab::Playing;
         frame(&mut gui, &ctx);
         assert!(matches!(gui.app.stats, crate::tui::app::StatsState::Loading));
         assert!(gui.home.shows(HomeItem::TopArtists));
+    }
+
+    #[tokio::test]
+    async fn a_mix_opens_like_a_playlist_with_its_own_play_and_save_buttons() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        gui.mixes = Arc::new(vec![crate::mixes::Mix {
+            genre: "jazz".into(),
+            name: "Jazz Mix".into(),
+            uri: "cr1tify:mix:jazz".into(),
+            tracks: vec![track("a"), track("b")],
+            image: Some("https://img/jazz".into()),
+        }]);
+        let cards = gui.section_cards(home_layout::HomeItem::Mixes).unwrap();
+        assert_eq!((cards[0].title.as_str(), cards[0].uri.as_str()), ("Jazz Mix", "cr1tify:mix:jazz"));
+        assert!(gui.open_mix("cr1tify:mix:nothing").is_empty());
+        gui.open_mix("cr1tify:mix:jazz");
+        let view = gui.app.detail_view().expect("the mix is open");
+        assert_eq!((view.name.as_str(), view.tracks.len(), view.total), ("Jazz Mix", 2, 2));
+        assert_eq!(gui.detail_image(&view.clone()).as_deref(), Some("https://img/jazz"));
+        frame(&mut gui, &ctx);
+        frame(&mut gui, &ctx);
     }
 
     #[tokio::test]

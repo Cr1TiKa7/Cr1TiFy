@@ -40,6 +40,38 @@ pub enum Notice {
     Error(String),
 }
 
+const VOLUME_FILE: &str = "volume.txt";
+/// The volume of the first start, in percent.
+const DEFAULT_VOLUME: u8 = 50;
+
+fn read_volume(dir: &std::path::Path) -> u8 {
+    std::fs::read_to_string(dir.join(VOLUME_FILE))
+        .ok()
+        .and_then(|t| t.trim().parse::<u8>().ok())
+        .map_or(DEFAULT_VOLUME, |v| v.min(100))
+}
+
+fn write_volume(dir: &std::path::Path, percent: u8) {
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(dir.join(VOLUME_FILE), percent.min(100).to_string());
+}
+
+/// The volume (percent) the user set last. The player page starts with it, so the app does
+/// not come back at 50 % after a restart.
+pub fn load_volume() -> u8 {
+    crate::equalizer::config_dir().map_or(DEFAULT_VOLUME, |d| read_volume(&d))
+}
+
+/// Remembers the volume (percent). Does nothing in tests, so they leave the real one alone.
+pub fn save_volume(percent: u8) {
+    if cfg!(test) {
+        return;
+    }
+    if let Some(dir) = crate::equalizer::config_dir() {
+        write_volume(&dir, percent);
+    }
+}
+
 const PAGE: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Cr1TiFy player</title>
 <style>
@@ -60,7 +92,7 @@ function report(kind, text, extra) {
 window.onSpotifyWebPlaybackSDKReady = () => {
   const player = new Spotify.Player({
     name: '__NAME__',
-    volume: 0.5,
+    volume: __VOLUME__,
     getOAuthToken: cb => fetch(base + 'token').then(r => r.json()).then(j => cb(j.access_token)),
   });
   player.addListener('ready', ({ device_id }) => report('ready', 'Ready, playing as "__NAME__"', { device_id }));
@@ -383,7 +415,7 @@ async fn route(
         return response("404 Not Found", "text/plain", "not found");
     };
     match (req.method.as_str(), rest) {
-        ("GET", "") => response("200 OK", "text/html; charset=utf-8", &PAGE.replace("__NAME__", DEVICE_NAME)),
+        ("GET", "") => response("200 OK", "text/html; charset=utf-8", &PAGE.replace("__NAME__", DEVICE_NAME).replace("__VOLUME__", &format!("{:.2}", load_volume() as f32 / 100.0))),
         ("GET", "token") => match client.token().await {
             Ok(token) => response("200 OK", "application/json", &serde_json::json!({ "access_token": token }).to_string()),
             Err(e) => response("500 Internal Server Error", "text/plain", &e.to_string()),
@@ -479,6 +511,20 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    #[test]
+    fn the_last_volume_is_remembered() {
+        let dir = std::env::temp_dir().join(format!("cr1tify-volume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read_volume(&dir), 50);
+        write_volume(&dir, 23);
+        assert_eq!(read_volume(&dir), 23);
+        write_volume(&dir, 250);
+        assert_eq!(read_volume(&dir), 100);
+        std::fs::write(dir.join(VOLUME_FILE), "loud").unwrap();
+        assert_eq!(read_volume(&dir), 50);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use crate::auth::{Session, Token};
 
     fn client() -> Arc<Client> {
