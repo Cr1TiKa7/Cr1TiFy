@@ -96,7 +96,7 @@ pub fn pick_image(images: &[Image], min_width: u32) -> Option<&Image> {
 }
 
 /// A track. Also used for podcast episodes in playback state, which lack artists.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Track {
     #[serde(default)]
     pub id: Option<String>,

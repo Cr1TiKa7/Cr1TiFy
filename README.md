@@ -141,6 +141,10 @@ Settings (the gear, or "Settings" in the sidebar) is a page that scrolls: theme,
 
 Under the equalizer there are two more switches for the built-in player. "Loudness balance" (Off, Light, Normal, Strong) puts a compressor in front of the output that evens out quiet and loud passages, and "Limiter" keeps peaks from clipping (it is always on while the equalizer is on). Both are saved with the equalizer settings.
 
+### Mixes made for you
+
+Spotify keeps its own mixes away from apps like this one, and artist objects no longer carry genres, so mixes of our own are built from what you collected: the start of your playlists (read once a day, kept in `mix-source.json`, one request per playlist, at most 30, and it stops at the first "too many requests"). Artists that sit in the same playlists belong together. For your favorite artists (top artists of the last 4 weeks, 6 months and all time) the home page section "Made for you" offers "<Artist> Mix": the songs of the playlists that artist is in, the ones you listen to most first, at most three songs of one artist and fifty in all. A mix opens like a playlist, plays from the song you pick, and "Save as playlist" makes a private playlist of it in your library.
+
 ### Volume
 
 The last volume is kept in `volume.txt` in the config directory, and the built-in player starts with it instead of 50 %.

@@ -7,6 +7,9 @@ use super::*;
 use crate::stats::{Range, RangeStats};
 use crate::tui::app::StatsState;
 
+/// How many playlists the mixes are made of.
+const MIX_PLAYLISTS: usize = 30;
+
 /// The time range the top sections of the home page show.
 const HOME_RANGE: Range = Range::Months6;
 
@@ -48,6 +51,12 @@ impl GuiApp {
 
         // The statistics sections load their data the first time they are shown.
         self.refresh_mixes();
+        // The mixes are made of the start of the playlists: read them once the list is there.
+        if self.home.shows(HomeItem::Mixes) && self.app.mix_source.is_none() && !self.mix_source_asked && !self.app.playlists.is_empty() && !cfg!(test) {
+            self.mix_source_asked = true;
+            let playlists = self.app.playlists.iter().filter_map(|p| Some((p.id.clone()?, p.name.clone()))).take(MIX_PLAYLISTS).collect();
+            actions.push(Action::LoadMixSource { playlists });
+        }
         let wants_stats = self.home.shows(HomeItem::TopArtists) || self.home.shows(HomeItem::TopTracks) || self.home.shows(HomeItem::Mixes);
         if wants_stats && matches!(self.app.stats, StatsState::Idle) {
             self.app.stats = StatsState::Loading;
@@ -127,13 +136,16 @@ impl GuiApp {
     /// Makes the mixes again when what they are made of changed (the statistics arrived, more
     /// liked songs or followed artists were loaded).
     pub(super) fn refresh_mixes(&mut self) {
-        let StatsState::Ready(stats) = &self.app.stats else { return };
-        let key = (std::sync::Arc::as_ptr(stats) as usize, self.app.liked.len(), self.app.artists.len());
+        let (StatsState::Ready(stats), Some(source)) = (&self.app.stats, &self.app.mix_source) else { return };
+        let key = (std::sync::Arc::as_ptr(stats) as usize, std::sync::Arc::as_ptr(source) as usize);
         if self.mixes_key == key {
             return;
         }
         self.mixes_key = key;
-        self.mixes = std::sync::Arc::new(crate::mixes::build(stats, &self.app.liked, &self.app.artists));
+        self.mixes = std::sync::Arc::new(crate::mixes::build(stats, source));
+        if std::env::var_os("CR1TIFY_DEBUG").is_some() {
+            eprintln!("mixes: {} made of {} playlists", self.mixes.len(), source.len());
+        }
     }
 
     /// Opens one of our own mixes as a list of songs, like a playlist.
@@ -158,7 +170,7 @@ impl GuiApp {
             HomeItem::Mixes => self
                 .mixes
                 .iter()
-                .map(|m| Card { title: m.name.clone(), subtitle: format!("{} songs from your listening", m.tracks.len()), uri: m.uri.clone(), image: m.image.clone() })
+                .map(|m| Card { title: m.name.clone(), subtitle: format!("{} songs", m.tracks.len()), uri: m.uri.clone(), image: m.image.clone() })
                 .collect(),
             HomeItem::Playlists => playlist_cards(&self.app),
             HomeItem::Albums => album_cards(&self.app),

@@ -120,6 +120,9 @@ pub enum Action {
     LoadDevices,
     /// Moves playback to the device with this ID.
     Transfer { id: String, name: String },
+    /// Reads the start of these playlists (ID and name) for the mixes, or takes yesterday's
+    /// copy of them.
+    LoadMixSource { playlists: Vec<(String, String)> },
     /// Saves the songs of one of our own mixes as a new playlist of the user.
     SaveMix { name: String, uris: Vec<String> },
 }
@@ -172,6 +175,8 @@ pub enum Msg {
     /// The newest releases of the followed artists, newest first.
     Radar(Vec<Album>),
     Stats(std::sync::Arc<Stats>),
+    /// The start of the user's playlists, the base of the mixes.
+    MixSource(std::sync::Arc<Vec<crate::mixes::SourcePlaylist>>),
     /// The statistics need a permission the login does not have yet.
     StatsDenied,
     StatsFailed(String),
@@ -315,6 +320,8 @@ pub struct App {
     /// New releases of the followed artists, for the home page.
     pub radar: Vec<Album>,
     pub stats: StatsState,
+    /// The start of the user's playlists, once read (see [`crate::mixes`]).
+    pub mix_source: Option<std::sync::Arc<Vec<crate::mixes::SourcePlaylist>>>,
     /// The artist page that is open, or was opened last.
     pub artist: Option<ArtistView>,
     pub search_input: String,
@@ -370,6 +377,7 @@ impl App {
             queue: None,
             radar: Vec::new(),
             stats: StatsState::Idle,
+            mix_source: None,
             artist: None,
             search_input: String::new(),
             suggestions: None,
@@ -1109,6 +1117,7 @@ impl App {
             Msg::Queue(q) => self.queue = Some(q),
             Msg::Radar(albums) => self.radar = albums,
             Msg::Stats(stats) => self.stats = StatsState::Ready(stats),
+            Msg::MixSource(list) => self.mix_source = Some(list),
             Msg::ArtistLoaded { id, tracks, albums } => {
                 if let Some(view) = self.artist.as_mut().filter(|v| v.id == id) {
                     view.tracks = tracks;

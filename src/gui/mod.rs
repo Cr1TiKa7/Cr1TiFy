@@ -611,7 +611,9 @@ struct GuiApp {
     list_filter: String,
     /// Our own mixes and what they were made of (see `refresh_mixes`).
     mixes: Arc<Vec<crate::mixes::Mix>>,
-    mixes_key: (usize, usize, usize),
+    mixes_key: (usize, usize),
+    /// Whether the playlists for the mixes were asked for.
+    mix_source_asked: bool,
     /// The chips above the discography of an artist.
     disco: artist_view::Disco,
     list_filter_key: String,
@@ -749,7 +751,8 @@ impl GuiApp {
             album_covers: HashMap::new(),
             list_filter: String::new(),
             mixes: Arc::new(Vec::new()),
-            mixes_key: (0, 0, 0),
+            mixes_key: (0, 0),
+            mix_source_asked: false,
             disco: artist_view::Disco::default(),
             list_filter_key: String::new(),
             confirm_logout: false,
@@ -3190,7 +3193,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut gui = gui();
         gui.mixes = Arc::new(vec![crate::mixes::Mix {
-            genre: "jazz".into(),
+            seed: "jazz".into(),
             name: "Jazz Mix".into(),
             uri: "cr1tify:mix:jazz".into(),
             tracks: vec![track("a"), track("b")],

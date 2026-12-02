@@ -136,6 +136,9 @@ pub fn dispatch(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, action: Act
             }
             Ok(None) => {}
             Err(e) => {
+                if std::env::var_os("CR1TIFY_DEBUG").is_some() {
+                    eprintln!("action failed: {e}");
+                }
                 let _ = tx.send(Msg::Error(short_error(&e)));
             }
         }
@@ -328,6 +331,43 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
         Action::CheckLiked(uri) => {
             let liked = client.in_library(std::slice::from_ref(&uri)).await?.first().copied().unwrap_or(false);
             return Ok(Some(Msg::LikedState { uri, liked }));
+        }
+        Action::LoadMixSource { playlists } => {
+            let today = crate::release_radar::today();
+            let cached = crate::mixes::load_cache();
+            if let Some((day, list)) = &cached
+                && *day == today
+            {
+                return Ok(Some(Msg::MixSource(std::sync::Arc::new(list.clone()))));
+            }
+            // One request per playlist: stop at the first "too many requests".
+            let mut found = Vec::new();
+            let mut complete = true;
+            let debug = std::env::var_os("CR1TIFY_DEBUG").is_some();
+            for (id, name) in playlists {
+                let result = client.playlist_items(&id, PAGE, 0).await;
+                if debug {
+                    match &result {
+                        Ok(page) => eprintln!("mix source: {name}: {} entries", page.items.len()),
+                        Err(e) => eprintln!("mix source: {name}: {e}"),
+                    }
+                }
+                match result {
+                    Ok(page) => found.push(crate::mixes::SourcePlaylist { name, tracks: page.items.into_iter().filter_map(|i| i.item).collect() }),
+                    Err(Error::RateLimited(_)) => {
+                        complete = false;
+                        break;
+                    }
+                    // A playlist that cannot be read is left out.
+                    Err(_) => {}
+                }
+            }
+            if complete {
+                crate::mixes::save_cache(today, &found);
+            } else if found.is_empty() {
+                found = cached.map(|c| c.1).unwrap_or_default();
+            }
+            return Ok(Some(Msg::MixSource(std::sync::Arc::new(found))));
         }
         Action::SaveMix { name, uris } => {
             let list = client.create_playlist(&name, false, Some("Made by Cr1TiFy from what you listen to")).await?;
