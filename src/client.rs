@@ -197,6 +197,28 @@ impl Client {
         .await
     }
 
+    /// Downloads an image such as cover art. The URL is a public CDN link, so no token is sent.
+    /// Refuses anything larger than 5 MB.
+    pub async fn download_image(&self, url: &str) -> Result<Vec<u8>> {
+        const MAX_BYTES: u64 = 5 * 1024 * 1024;
+        let resp = self.http.get(url).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(Error::Api {
+                status: status.as_u16(),
+                message: "image download failed".into(),
+            });
+        }
+        if resp.content_length().is_some_and(|n| n > MAX_BYTES) {
+            return Err(Error::InvalidInput("image is larger than 5 MB".into()));
+        }
+        let bytes = resp.bytes().await?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(Error::InvalidInput("image is larger than 5 MB".into()));
+        }
+        Ok(bytes.to_vec())
+    }
+
     /// Saved podcast shows. Needs the `user-library-read` scope.
     pub async fn saved_shows(&self, limit: u32, offset: u32) -> Result<Page<SavedShow>> {
         self.get(

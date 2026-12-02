@@ -63,7 +63,7 @@ Playback commands need an active Spotify device (open Spotify on your PC or phon
 cargo run -- tui
 ```
 
-Tabs: Playing, Playlists, Albums, Liked, Artists, Queue, Search. The bar at the bottom always shows the current track, progress, volume, shuffle and repeat.
+Tabs: Playing, Playlists, Albums, Liked, Artists, Queue, Search. The Playing tab shows the album cover next to the track info, drawn with half blocks (needs a true color terminal such as Windows Terminal). The bar at the bottom always shows the current track, progress, volume, shuffle and repeat.
 
 | Key | Action |
 | --- | --- |

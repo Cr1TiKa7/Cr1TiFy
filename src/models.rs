@@ -66,6 +66,27 @@ pub struct Album {
     pub release_date: Option<String>,
     #[serde(default)]
     pub total_tracks: Option<u32>,
+    #[serde(default)]
+    pub images: Vec<Image>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Image {
+    pub url: String,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+/// The URL of the smallest image that is at least `min_width` wide, or the largest one if
+/// none is. Images without a size count as the largest. `None` for an empty list.
+pub fn pick_image(images: &[Image], min_width: u32) -> Option<&Image> {
+    let big_enough = images
+        .iter()
+        .filter(|i| i.width.is_none_or(|w| w >= min_width))
+        .min_by_key(|i| i.width.unwrap_or(u32::MAX));
+    big_enough.or_else(|| images.iter().max_by_key(|i| i.width.unwrap_or(0)))
 }
 
 /// A track. Also used for podcast episodes in playback state, which lack artists.
@@ -540,6 +561,17 @@ mod tests {
         // An exact name wins even if it is also part of another name.
         let list = vec![dev("a", "PC"), dev("b", "PC-PK")];
         assert_eq!(pick_device(&list, "PC").unwrap().id.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn picks_a_fitting_cover() {
+        let img = |url: &str, w: Option<u32>| Image { url: url.into(), width: w, height: w };
+        let list = vec![img("big", Some(640)), img("mid", Some(300)), img("small", Some(64))];
+        assert_eq!(pick_image(&list, 300).unwrap().url, "mid");
+        assert_eq!(pick_image(&list, 100).unwrap().url, "mid");
+        assert_eq!(pick_image(&list, 1000).unwrap().url, "big");
+        assert_eq!(pick_image(&[img("none", None)], 300).unwrap().url, "none");
+        assert!(pick_image(&[], 300).is_none());
     }
 
     #[test]

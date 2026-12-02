@@ -5,6 +5,7 @@
 //! against the API in background tasks, and their results come back as messages.
 
 pub mod app;
+pub mod cover;
 pub mod ui;
 
 use std::{sync::Arc, time::Duration};
@@ -55,7 +56,12 @@ async fn event_loop(terminal: &mut DefaultTerminal, client: Arc<Client>) -> Resu
                         dispatch(client.clone(), tx.clone(), action);
                     }
                 }
-                other => app.apply(other),
+                other => {
+                    app.apply(other);
+                    if let Some(url) = app.take_cover_request() {
+                        spawn_cover_load(client.clone(), tx.clone(), url);
+                    }
+                }
             },
             _ = ticker.tick() => {
                 ticks += 1;
@@ -90,6 +96,20 @@ fn spawn_input_thread(tx: mpsc::UnboundedSender<Msg>) {
                 Err(_) => break,
             }
         }
+    });
+}
+
+/// Downloads and decodes a cover in the background. A failure is reported as `image: None`.
+fn spawn_cover_load(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, url: String) {
+    tokio::spawn(async move {
+        let image = match client.download_image(&url).await {
+            Ok(bytes) => tokio::task::spawn_blocking(move || cover::decode(&bytes))
+                .await
+                .ok()
+                .flatten(),
+            Err(_) => None,
+        };
+        let _ = tx.send(Msg::Cover { url, image });
     });
 }
 

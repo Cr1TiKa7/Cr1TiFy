@@ -17,6 +17,8 @@ const PAGE_STEP: usize = 10;
 const LIKED_PLAY_BATCH: usize = 50;
 /// Start loading the next page when the selection is this close to the end of the list.
 const LOAD_AHEAD: usize = 10;
+/// Covers are fetched in the smallest size that is at least this wide.
+const COVER_MIN_WIDTH: u32 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -132,6 +134,8 @@ pub enum Msg {
     SearchResults(Vec<Track>),
     /// The list of playback devices; opens the device picker.
     Devices(Vec<Device>),
+    /// The result of loading the cover at `url`; `None` if the download or decoding failed.
+    Cover { url: String, image: Option<image::RgbImage> },
     Notice(String),
     Error(String),
 }
@@ -160,6 +164,13 @@ impl DetailView {
             Action::LoadPlaylist { id, name, uri, offset }
         })
     }
+}
+
+/// The cover of the current album, already decoded.
+#[derive(Debug, Clone)]
+pub struct CoverImage {
+    pub url: String,
+    pub image: image::RgbImage,
 }
 
 /// The popup for choosing a playback device.
@@ -201,6 +212,9 @@ pub struct App {
     /// Selection inside an opened playlist or album.
     pub view_selected: usize,
     pub picker: Option<DevicePicker>,
+    pub cover: Option<CoverImage>,
+    /// The cover URL that was asked for last, so each cover is requested once.
+    cover_requested: Option<String>,
     pub status: Option<Status>,
     pub quit: bool,
 }
@@ -236,6 +250,8 @@ impl App {
             selected: [0; Tab::ALL.len()],
             view_selected: 0,
             picker: None,
+            cover: None,
+            cover_requested: None,
             status: None,
             quit: false,
         }
@@ -265,6 +281,24 @@ impl App {
             Some(t) if t.duration_ms > 0 => total.min(t.duration_ms),
             _ => total,
         }
+    }
+
+    /// If the current track has a cover that was not requested yet, returns its URL and
+    /// remembers it. Call this after every playback update and load the image.
+    pub fn take_cover_request(&mut self) -> Option<String> {
+        let wanted = self
+            .current_track()
+            .and_then(|t| t.album.as_ref())
+            .and_then(|a| crate::models::pick_image(&a.images, COVER_MIN_WIDTH))
+            .map(|i| i.url.clone());
+        if wanted == self.cover_requested {
+            return None;
+        }
+        if wanted.is_none() {
+            self.cover = None;
+        }
+        self.cover_requested.clone_from(&wanted);
+        wanted
     }
 
     pub fn volume(&self) -> Option<u32> {
@@ -733,6 +767,12 @@ impl App {
                 self.search_results = tracks;
                 self.selected[Tab::Search.index()] = 0;
             }
+            Msg::Cover { url, image } => {
+                // Only the cover that was asked for last counts, older answers are stale.
+                if self.cover_requested.as_deref() == Some(url.as_str()) {
+                    self.cover = image.map(|image| CoverImage { url, image });
+                }
+            }
             Msg::Devices(devices) => {
                 if devices.is_empty() {
                     self.status = Some(Status {
@@ -1125,6 +1165,7 @@ mod tests {
             artists: Vec::new(),
             release_date: Some("2024-06-05".into()),
             total_tracks: Some(10),
+            images: Vec::new(),
         }
     }
 
@@ -1312,5 +1353,63 @@ mod tests {
         app.handle_key(key('q'));
         assert!(app.picker.is_none());
         assert!(!app.quit);
+    }
+
+    fn state_with_cover(urls: &[(&str, u32)]) -> PlaybackState {
+        let mut state = playing_state();
+        let track = state.item.as_mut().unwrap();
+        track.album = Some(Album {
+            images: urls
+                .iter()
+                .map(|(u, w)| crate::models::Image { url: (*u).into(), width: Some(*w), height: Some(*w) })
+                .collect(),
+            ..album("cv")
+        });
+        state
+    }
+
+    #[test]
+    fn the_cover_is_requested_once_per_url() {
+        let mut app = App::new();
+        assert_eq!(app.take_cover_request(), None);
+        app.apply(Msg::Playback(Some(state_with_cover(&[("big", 640), ("mid", 300), ("small", 64)]))));
+        assert_eq!(app.take_cover_request().as_deref(), Some("mid"));
+        // Every poll brings the same track again, but the cover is not asked for twice.
+        app.apply(Msg::Playback(Some(state_with_cover(&[("big", 640), ("mid", 300), ("small", 64)]))));
+        assert_eq!(app.take_cover_request(), None);
+        // A new album asks again.
+        app.apply(Msg::Playback(Some(state_with_cover(&[("other", 300)]))));
+        assert_eq!(app.take_cover_request().as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn covers_are_stored_unless_stale_or_failed() {
+        let mut app = App::new();
+        let img = || image::RgbImage::new(2, 2);
+        app.apply(Msg::Playback(Some(state_with_cover(&[("a", 300)]))));
+        app.take_cover_request();
+        // An answer for a cover that is no longer wanted is dropped.
+        app.apply(Msg::Cover { url: "old".into(), image: Some(img()) });
+        assert!(app.cover.is_none());
+        app.apply(Msg::Cover { url: "a".into(), image: Some(img()) });
+        assert_eq!(app.cover.as_ref().unwrap().url, "a");
+        // A failed load clears it and is not retried on the next poll.
+        app.apply(Msg::Playback(Some(state_with_cover(&[("b", 300)]))));
+        assert_eq!(app.take_cover_request().as_deref(), Some("b"));
+        app.apply(Msg::Cover { url: "b".into(), image: None });
+        assert!(app.cover.is_none());
+        app.apply(Msg::Playback(Some(state_with_cover(&[("b", 300)]))));
+        assert_eq!(app.take_cover_request(), None);
+    }
+
+    #[test]
+    fn a_track_without_cover_clears_the_old_one() {
+        let mut app = App::new();
+        app.apply(Msg::Playback(Some(state_with_cover(&[("a", 300)]))));
+        app.take_cover_request();
+        app.apply(Msg::Cover { url: "a".into(), image: Some(image::RgbImage::new(2, 2)) });
+        app.apply(Msg::Playback(Some(playing_state()))); // no album
+        assert_eq!(app.take_cover_request(), None);
+        assert!(app.cover.is_none());
     }
 }

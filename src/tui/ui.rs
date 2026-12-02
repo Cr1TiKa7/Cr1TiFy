@@ -8,7 +8,10 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Gauge, List, ListItem, ListState, Paragraph, Tabs, Wrap},
 };
 
-use super::app::{App, DevicePicker, Tab};
+use super::{
+    app::{App, DevicePicker, Tab},
+    cover,
+};
 use crate::models::{Track, format_duration};
 
 const ACCENT: Color = Color::Green;
@@ -108,6 +111,24 @@ fn render_list(frame: &mut Frame, area: Rect, items: Vec<ListItem>, title: Strin
 
 fn render_playing(frame: &mut Frame, app: &App, area: Rect) {
     let block = Block::default().borders(Borders::ALL).title(" Playing ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    // The cover takes the left side, at most 60 percent of the width, the text goes next to it.
+    let text_area = match &app.cover {
+        Some(c) => {
+            let max_cols = (inner.width as u32 * 6 / 10) as u16;
+            let (cols, rows) = cover::fit_size(c.image.width(), c.image.height(), max_cols, inner.height);
+            frame.render_widget(
+                cover::Cover(&c.image),
+                Rect { x: inner.x, y: inner.y, width: cols, height: rows },
+            );
+            let used = cols.saturating_add(2).min(inner.width);
+            Rect { x: inner.x + used, y: inner.y, width: inner.width - used, height: inner.height }
+        }
+        None => inner,
+    };
+
     let mut lines: Vec<Line> = Vec::new();
     match app.current_track() {
         Some(t) => {
@@ -123,7 +144,7 @@ fn render_playing(frame: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(""));
         lines.push(Line::from(format!("Device: {} ({})", d.name, d.kind)));
     }
-    frame.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: true }), area);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), text_area);
 }
 
 /// The tracks of an opened playlist or album, with a "loaded x of y" hint while more pages exist.
@@ -363,6 +384,7 @@ mod tests {
                 }],
                 release_date: Some("2024-06-05".into()),
                 total_tracks: Some(19),
+                images: Vec::new(),
             }],
             total: 218,
             offset: 1,
@@ -433,6 +455,29 @@ mod tests {
         // Also on a tiny screen.
         draw(&app, 10, 5);
         draw(&app, 1, 1);
+    }
+
+    #[test]
+    fn playing_tab_draws_the_cover_next_to_the_text() {
+        let mut app = App::new();
+        let mut state = tests_support::playing_state();
+        state.item.as_mut().unwrap().name = "Cover Song".into();
+        app.apply(Msg::Playback(Some(state)));
+        app.cover = Some(crate::tui::app::CoverImage {
+            url: "u".into(),
+            image: image::RgbImage::from_pixel(64, 64, image::Rgb([200, 30, 30])),
+        });
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|f| render(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        // The cover starts inside the frame, top left.
+        assert_eq!(buf[(1, 4)].symbol(), "▀");
+        assert_eq!(buf[(1, 4)].fg, ratatui::style::Color::Rgb(200, 30, 30));
+        let text: String = (0..24)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol().to_owned()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Cover Song"), "{text}");
     }
 
     #[test]
