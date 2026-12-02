@@ -57,6 +57,7 @@ use icons::Icon;
 use update_view::{UpdateMsg, UpdateState};
 use dedup_view::{Dedup, DedupAnswer};
 use palette_view::Palette;
+use plugin_view::Plugins;
 use theme_import::{Import, ImportAnswer};
 use lyrics_view::{LyricsAnswer, LyricsState};
 use home_layout::HomeLayout;
@@ -490,6 +491,8 @@ struct GuiApp {
     show_stats: bool,
     /// An artist page is open instead of the normal content.
     show_artist: bool,
+    /// The plugins: the list, which ones run and what they were told.
+    plugins: Plugins,
     /// The window that imports a theme from a link, and the answers of its downloads.
     import: Option<Import>,
     import_tx: mpsc::UnboundedSender<ImportAnswer>,
@@ -606,6 +609,7 @@ impl GuiApp {
             show_lyrics: false,
             show_stats: false,
             show_artist: false,
+            plugins: Plugins::load(),
             import: None,
             import_tx,
             import_rx,
@@ -923,6 +927,7 @@ impl GuiApp {
         self.collect_lyrics();
         self.collect_dedup();
         self.collect_theme_import();
+        self.pump_plugins();
         self.flush_eq();
         self.sync_texture(&ctx);
         self.check_theme_reload();
@@ -2147,6 +2152,8 @@ impl GuiApp {
                     self.set_theme(self.source);
                 }
                 ui.add_space(8.0);
+                self.draw_plugin_settings(ui);
+                ui.add_space(8.0);
                 self.draw_output_settings(ui);
                 ui.add_space(8.0);
                 ui.separator();
@@ -2300,6 +2307,7 @@ impl eframe::App for GuiApp {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let entry = self.history_tracker.finish(now);
         self.store_play(entry);
+        self.plugins.host.stop_all();
     }
 }
 

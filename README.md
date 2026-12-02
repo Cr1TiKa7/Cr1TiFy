@@ -155,6 +155,39 @@ Settings has an accent color: a few colors, any color through the picker, or "Th
 
 `Ctrl+Shift+P` opens a box in which you type a few letters and press Enter: go to a page (Home, Library, Liked Songs, Queue, Stats, Lyrics, Now Playing), search, open Settings, play or pause, next, previous, shuffle, repeat, volume, like the song, switch the theme (one entry per theme), turn the cover colors on or off, find duplicates in the open playlist, check for updates, and the commands of plugins. The letters only have to appear in that order ("tglsh" finds "Toggle shuffle"). Arrow keys and Enter choose, `Esc` closes.
 
+### Plugins
+
+Plugins extend the window with small programs of your own, in any language. A plugin is a folder in `%APPDATA%\cr1tify\plugins\` (Settings has a button that opens it) with a `plugin.json`:
+
+```json
+{
+  "name": "Now Playing File",
+  "description": "Keeps now-playing.txt up to date",
+  "version": "1.0",
+  "run": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "plugin.ps1"],
+  "permissions": ["playback"],
+  "commands": [{ "id": "clear", "title": "Clear the file" }]
+}
+```
+
+Plugins are off until you switch them on in Settings. A plugin is a program that runs with your user rights, so switch on only plugins you trust; the `permissions` only limit what the window does when a plugin asks, they are not a sandbox. The window starts the program in the plugin's folder, writes events to its stdin and reads requests from its stdout, one JSON object per line (what the plugin prints on stderr goes to the console). A program that ends is not restarted.
+
+Window to plugin: `{"type":"hello","protocol":1,"version":"0.2.0"}` once at the start, `{"type":"track","uri":..,"name":..,"artists":[..],"album":..,"duration_ms":..,"image":..}` when the song changes (all `null` when nothing plays), `{"type":"playback","playing":true,"volume":50}` when play or pause changes, `{"type":"command","id":"clear"}` when its command is picked in the command palette, and `{"type":"quit"}` before the plugin is stopped.
+
+Plugin to window: `{"type":"toast","text":"..."}` shows a notice (always allowed). With the permission `playback`: `{"type":"play"}`, `pause`, `next`, `previous` and `{"type":"volume","percent":40}`. With `queue`: `{"type":"queue","uri":"spotify:track:..."}`. Lines that are not understood or not allowed are printed to the console and skipped, and a plugin may do a handful of player requests per frame.
+
+The command of a running plugin shows up in the command palette as `Plugin name: title`. A Python plugin is this small:
+
+```python
+import json, sys
+for line in sys.stdin:
+    event = json.loads(line)
+    if event["type"] == "track" and event["name"]:
+        print(json.dumps({"type": "toast", "text": "Now: " + event["name"]}), flush=True)
+```
+
+`examples/plugins/now-playing-file` is a complete example (PowerShell, no extra install needed): it writes `Artist - Title` of the playing song into `now-playing.txt` in its folder, for example as a "Text from file" source in OBS. Copy the folder to your plugins folder and switch it on in Settings.
+
 ### Search
 
 The search field sits in the title bar and is always there, like in Spotify (`Ctrl+K` jumps into it). While you type, a list drops down with artists, songs, albums and playlists that fit; click one to open it (a song plays, an artist or playlist starts, an album opens), use the arrow keys and Enter, or press Enter on the text to see all song results on the results page. `Esc` closes the list.

@@ -1,0 +1,10 @@
+{
+  "name": "Now Playing File",
+  "description": "Keeps now-playing.txt in this folder up to date (\"Artist - Title\"), for example as a text source in OBS.",
+  "version": "1.0",
+  "run": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "plugin.ps1"],
+  "permissions": [],
+  "commands": [
+    { "id": "clear", "title": "Clear the file" }
+  ]
+}

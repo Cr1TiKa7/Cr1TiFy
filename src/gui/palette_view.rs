@@ -127,7 +127,7 @@ impl GuiApp {
             out.push(Entry { cmd: Cmd::Theme(i), title: format!("Theme: {}", source.name) });
         }
         for (plugin, command, title) in self.plugin_commands() {
-            out.push(Entry { cmd: Cmd::Plugin { plugin: plugin.clone(), command }, title: format!("{plugin}: {title}") });
+            out.push(Entry { cmd: Cmd::Plugin { plugin, command }, title });
         }
         out
     }

@@ -22,6 +22,7 @@ pub mod release_radar;
 pub mod history;
 pub mod stats;
 pub mod models;
+pub mod plugins;
 pub mod webplayer;
 pub mod tui;
 pub mod updater;
