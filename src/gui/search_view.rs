@@ -167,7 +167,9 @@ impl GuiApp {
                 .frame(egui::Frame::NONE)
                 .hint_text("What do you want to listen to?")
                 .font(FontId::proportional(13.0))
-                .margin(vec2(0.0, 5.0))
+                .margin(vec2(0.0, 0.0))
+                .min_size(inner.size())
+                .align(Align2::LEFT_CENTER)
                 .desired_width(inner.width()),
         );
         if wants_focus {
