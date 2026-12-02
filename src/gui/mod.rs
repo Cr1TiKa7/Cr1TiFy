@@ -23,6 +23,7 @@ mod output_view;
 mod palette_view;
 mod plugin_view;
 mod queue_view;
+mod quick_view;
 mod search_view;
 mod theme_import;
 mod stats_view;
@@ -58,6 +59,7 @@ use update_view::{UpdateMsg, UpdateState};
 use dedup_view::{Dedup, DedupAnswer};
 use palette_view::Palette;
 use plugin_view::Plugins;
+use quick_view::{Quick, QuickOpen};
 use theme_import::{Import, ImportAnswer};
 use lyrics_view::{LyricsAnswer, LyricsState};
 use home_layout::HomeLayout;
@@ -491,6 +493,8 @@ struct GuiApp {
     show_stats: bool,
     /// An artist page is open instead of the normal content.
     show_artist: bool,
+    /// The small popup of the player bar (equalizer or output) while it is open.
+    quick: Option<QuickOpen>,
     /// The plugins: the list, which ones run and what they were told.
     plugins: Plugins,
     /// The window that imports a theme from a link, and the answers of its downloads.
@@ -609,6 +613,7 @@ impl GuiApp {
             show_lyrics: false,
             show_stats: false,
             show_artist: false,
+            quick: None,
             plugins: Plugins::load(),
             import: None,
             import_tx,
@@ -985,6 +990,7 @@ impl GuiApp {
             .show(ui, |ui| self.draw_content(ui));
         self.draw_picker(&ctx);
         self.draw_dedup(&ctx);
+        self.draw_quick(&ctx);
         self.draw_theme_import(&ctx);
         self.draw_palette(&ctx);
         self.handle_resize_edges(&ctx);
@@ -1997,7 +2003,7 @@ impl GuiApp {
         let mid = area.center().y;
         // The slider spans exactly the visible icons below it: each icon cell has a 4px
         // margin that is not painted, so the rail starts and ends at the glyph edges.
-        let icons = if self.app.current_track().is_some() { 4.0 } else { 3.0 };
+        let icons = if self.app.current_track().is_some() { 6.0 } else { 5.0 };
         let span = icons * ICON_CELL + (icons - 1.0) * ICON_GAP - 2.0 * ICON_MARGIN;
         let top = Rect::from_min_max(
             pos2(area.left(), mid - 20.0 - 9.0),
@@ -2022,6 +2028,14 @@ impl GuiApp {
             }
             if self.icon_button(ui, Icon::Devices, 20.0, false).clicked() {
                 actions.push(Action::LoadDevices);
+            }
+            let output = self.icon_button(ui, Icon::Output, 20.0, self.quick_is(Quick::Output)).on_hover_text("Audio output");
+            if output.clicked() {
+                self.toggle_quick(Quick::Output, output.rect);
+            }
+            let eq = self.icon_button(ui, Icon::Equalizer, 20.0, self.quick_is(Quick::Equalizer)).on_hover_text("Equalizer");
+            if eq.clicked() {
+                self.toggle_quick(Quick::Equalizer, eq.rect);
             }
             if self.icon_button(ui, Icon::Lyrics, 20.0, self.show_lyrics).clicked() {
                 self.toggle_lyrics();
@@ -2048,6 +2062,14 @@ impl GuiApp {
             }
             if self.icon_button(ui, Icon::Devices, 20.0, false).clicked() {
                 actions.push(Action::LoadDevices);
+            }
+            let output = self.icon_button(ui, Icon::Output, 20.0, self.quick_is(Quick::Output)).on_hover_text("Audio output");
+            if output.clicked() {
+                self.toggle_quick(Quick::Output, output.rect);
+            }
+            let eq = self.icon_button(ui, Icon::Equalizer, 20.0, self.quick_is(Quick::Equalizer)).on_hover_text("Equalizer");
+            if eq.clicked() {
+                self.toggle_quick(Quick::Equalizer, eq.rect);
             }
             if self.icon_button(ui, Icon::Lyrics, 20.0, self.show_lyrics).clicked() {
                 self.toggle_lyrics();
@@ -2624,6 +2646,30 @@ mod tests {
         assert!(gui.show_lyrics && !gui.lyrics.contains_key("a") && gui.lyrics.contains_key("b"));
         gui.toggle_lyrics();
         assert!(!gui.show_lyrics);
+    }
+
+    #[tokio::test]
+    async fn the_player_bar_popups_open_draw_and_toggle() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        gui.app.apply(Msg::Playback(Some(playing_state())));
+        let icon = Rect::from_min_size(pos2(900.0, 700.0), vec2(28.0, 28.0));
+        for index in 0..gui.sources.len() {
+            gui.set_theme(index);
+            for kind in [Quick::Equalizer, Quick::Output] {
+                gui.toggle_quick(kind, icon);
+                assert!(gui.quick_is(kind));
+                frame(&mut gui, &ctx);
+                gui.toggle_quick(kind, icon);
+                assert!(gui.quick.is_none());
+            }
+        }
+        // Changing the equalizer from the popup's settings reaches the shared state.
+        let mut settings = gui.eq_settings();
+        settings.enabled = true;
+        gui.set_eq_settings(settings);
+        assert!(gui.eq_settings().enabled);
+
     }
 
     #[tokio::test]

@@ -119,6 +119,10 @@ The window starts its own Spotify Connect device named "Cr1TiFy" and plays the a
 - Track lists: double-click plays, right-click gives Play, Add to queue, Like, Unlike. Long lists load the next page when you scroll to the end.
 - Player bar: cover, title, a heart that shows and toggles whether the track is liked, shuffle, previous, play/pause, next, repeat, seek slider, queue, device picker and volume. `space` toggles play and pause, `Ctrl` with left or right skips, `Ctrl` with up or down changes the volume.
 
+### Quick sound controls in the player bar
+
+Two icons in the player bar open a small popup, so you do not have to go to Settings: the sliders icon switches the equalizer on or off, picks a preset, sets the loudness balance and the limiter; the headphones icon lists the audio outputs of the built-in player (with "Refresh" after plugging something in). A click anywhere else or `Esc` closes the popup. Sliders and presets of your own stay in Settings ("All equalizer settings" opens it).
+
 ### Equalizer
 
 Settings (the gear, or "Settings" in the sidebar) is a page that scrolls: theme, updates, accent color, cover colors, plugins, audio output and the equalizer. `Esc` closes it. It has an equalizer for the built-in player: ten bands from 32 Hz to 16 kHz and a preamp, each plus or minus 12 dB. Pick a preset (Flat, Bass Boost, Treble Boost, Vocal, Rock, Pop, Electronic, Hip-Hop, Acoustic, Classical, Loudness, Late Night), move the sliders, then "Save as" to keep your own preset. A preset of your own can be changed ("Save changes") and deleted; the built-in ones stay as they are. The equalizer is off until you tick it, and what you dialed in is kept for the next start (`eq.json` and `eq-presets.json` in `%APPDATA%\cr1tify`). It works through Web Audio filters in the player page (with a limiter against clipping), so it only affects the audio of the built-in player, not other Spotify devices.

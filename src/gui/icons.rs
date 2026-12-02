@@ -23,6 +23,10 @@ pub enum Icon {
     User,
     Lyrics,
     Stats,
+    /// Three sliders: the equalizer.
+    Equalizer,
+    /// Headphones: the audio output.
+    Output,
     /// Repeat with a 1 inside: the current track repeats.
     RepeatOne,
 }
@@ -178,6 +182,23 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
             line(&[(0.26, 0.40), (0.28, 0.58), (0.38, 0.70), (0.50, 0.74), (0.62, 0.70), (0.72, 0.58), (0.74, 0.40)]);
             line(&[(0.50, 0.74), (0.50, 0.90)]);
             line(&[(0.38, 0.90), (0.62, 0.90)]);
+        }
+        Icon::Equalizer => {
+            for (x, knob) in [(0.24, 0.62), (0.50, 0.34), (0.76, 0.52)] {
+                line(&[(x, 0.14), (x, 0.86)]);
+                painter.circle_filled(p(x, knob), side * 0.11, color);
+            }
+        }
+        Icon::Output => {
+            let arc: Vec<(f32, f32)> = (0..=8)
+                .map(|i| {
+                    let a = std::f32::consts::PI + i as f32 * std::f32::consts::PI / 8.0;
+                    (0.5 + 0.34 * a.cos(), 0.58 + 0.34 * a.sin())
+                })
+                .collect();
+            line(&arc);
+            bar(0.12, 0.58, 0.29, 0.86);
+            bar(0.71, 0.58, 0.88, 0.86);
         }
         Icon::User => {
             painter.circle_stroke(p(0.5, 0.34), side * 0.17, stroke);

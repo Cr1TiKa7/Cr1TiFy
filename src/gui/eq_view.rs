@@ -29,7 +29,7 @@ impl GuiApp {
     }
 
     /// Every preset by name: the built-in ones, then your own.
-    fn all_presets(&self) -> Vec<(Preset, bool)> {
+    pub(super) fn all_presets(&self) -> Vec<(Preset, bool)> {
         equalizer::built_in_presets()
             .into_iter()
             .map(|p| (p, false))

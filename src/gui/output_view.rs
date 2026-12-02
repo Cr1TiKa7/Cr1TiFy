@@ -31,7 +31,7 @@ impl GuiApp {
     }
 
     /// Asks the player page for a fresh list of devices.
-    fn refresh_outputs(&self) {
+    pub(super) fn refresh_outputs(&self) {
         self.output_lock().refresh += 1;
     }
 
@@ -75,8 +75,13 @@ impl GuiApp {
             ui.label(rich("Looking for outputs...", 12.0, Color32::GRAY));
         }
         if let Some(name) = choice {
-            self.output_lock().selected = name.clone();
-            save_output(&name);
+            self.choose_output(&name);
         }
+    }
+
+    /// Switches the player to the output with this name (empty for the system default).
+    pub(super) fn choose_output(&mut self, name: &str) {
+        self.output_lock().selected = name.to_owned();
+        save_output(name);
     }
 }
