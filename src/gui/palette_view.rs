@@ -11,6 +11,8 @@ pub(super) enum Cmd {
     Library,
     LikedSongs,
     Queue,
+    /// The small window that stays on top.
+    Mini,
     Stats,
     Releases,
     /// Pauses after this many minutes, 0 turns the timer off.
@@ -106,6 +108,7 @@ impl GuiApp {
         add(Cmd::Library, "Go to Your Library");
         add(Cmd::LikedSongs, "Go to Liked Songs");
         add(Cmd::Queue, "Show or hide the Queue");
+        add(Cmd::Mini, if self.mini { "Back to the full window" } else { "Switch to the mini player" });
         add(Cmd::Stats, "Open Stats and history");
         add(Cmd::Releases, "Open New releases of followed artists");
         match self.sleep_at {
@@ -166,6 +169,7 @@ impl GuiApp {
                 actions.extend(self.app.switch_tab(Tab::Liked));
             }
             Cmd::Queue => self.toggle_queue(),
+            Cmd::Mini => self.toggle_mini(),
             Cmd::Stats => self.open_stats(),
             Cmd::Releases => self.open_releases(),
             Cmd::Sleep(0) => {

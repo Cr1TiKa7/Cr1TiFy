@@ -20,6 +20,7 @@ mod icons;
 mod login_view;
 mod lyrics_view;
 mod media_keys;
+mod mini_view;
 mod now_view;
 mod output_view;
 mod palette_view;
@@ -663,6 +664,10 @@ struct GuiApp {
     now_fullscreen: bool,
     /// A change of the fullscreen state of the window that still has to be sent.
     fullscreen_request: Option<bool>,
+    /// The mini player is shown, a request to switch, and where the normal window was.
+    mini: bool,
+    mini_request: Option<bool>,
+    mini_restore: Option<mini_view::Restore>,
     /// Colors of the playing cover: the cover's URL and what was taken from it.
     cover_palette: Option<(String, cover_colors::Palette)>,
     cover_blur: Option<egui::TextureHandle>,
@@ -802,6 +807,9 @@ impl GuiApp {
             show_now: false,
             now_fullscreen: false,
             fullscreen_request: None,
+            mini: false,
+            mini_request: None,
+            mini_restore: None,
             cover_palette: None,
             cover_blur: None,
             cover_colors_on: !cfg!(test) && cover_colors_setting(),
@@ -1159,7 +1167,14 @@ impl GuiApp {
         if let Some(full) = self.fullscreen_request.take() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(full));
         }
+        self.apply_mini_request(&ctx);
         self.paint_backdrop(ui);
+        if self.mini {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.draw_mini(ui));
+            Self::handle_resize_edges(&ctx);
+            self.draw_palette(&ctx);
+            return;
+        }
 
         let th = self.theme.clone();
         let chrome = !(self.show_now && self.now_fullscreen);
@@ -3355,6 +3370,28 @@ mod tests {
         assert!(gui.show_lyrics && !gui.show_stats);
         gui.close_overlays();
         assert!(!gui.show_lyrics && !gui.show_stats);
+    }
+
+    #[tokio::test]
+    async fn the_mini_player_draws_and_the_window_comes_back() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        gui.show_queue = true;
+        gui.toggle_mini();
+        frame(&mut gui, &ctx);
+        assert!(gui.mini && gui.mini_restore.is_some(), "the size to come back to is kept");
+        assert!(!gui.show_queue, "the panels are closed");
+        frame(&mut gui, &ctx);
+        // The palette still opens over it, and the full window returns on request.
+        gui.toggle_mini();
+        frame(&mut gui, &ctx);
+        assert!(!gui.mini && gui.mini_restore.is_none());
+        frame(&mut gui, &ctx);
+        // Asking for what is shown already changes nothing.
+        gui.mini_request = Some(false);
+        frame(&mut gui, &ctx);
+        assert!(!gui.mini);
     }
 
     #[tokio::test]

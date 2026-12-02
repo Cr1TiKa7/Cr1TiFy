@@ -70,7 +70,7 @@ impl GuiApp {
             }
         }
         // Older liked songs for "Rediscover": the ones of an earlier day are there at once.
-        if self.home.shows(HomeItem::Rediscover) && !self.rediscover_asked && self.app.liked_total > 0 && !cfg!(test) {
+        if self.home.shows(HomeItem::Rediscover) && !self.rediscover_asked && !self.app.playlists.is_empty() && !cfg!(test) {
             self.rediscover_asked = true;
             let fresh = match crate::rediscover::load_cache() {
                 Some((day, list)) => {
@@ -80,7 +80,7 @@ impl GuiApp {
                 None => false,
             };
             if !fresh {
-                actions.push(Action::LoadRediscover { total: self.app.liked_total });
+                actions.push(Action::LoadRediscover);
             }
         }
         self.refresh_rediscover();

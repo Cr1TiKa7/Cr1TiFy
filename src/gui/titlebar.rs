@@ -14,6 +14,8 @@ const EDGE: f32 = 5.0;
 const DOUBLE_CLICK_SECS: f64 = 0.45;
 /// Where the start of a window move is kept.
 const MOVE_KEY: &str = "cr1tify window move";
+/// Room left of the window buttons for the button of the mini player.
+const MINI_SLOT: f32 = 40.0;
 const CLOSE_HOVER: Color32 = Color32::from_rgb(232, 17, 35);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,7 +38,7 @@ impl GuiApp {
         ui.painter().rect_filled(rect, 0.0, bg);
 
         // The icon and the title, and everything left of the buttons moves the window.
-        let drag = Rect::from_min_max(rect.min, pos2(rect.right() - 3.0 * BUTTON_WIDTH, rect.bottom()));
+        let drag = Rect::from_min_max(rect.min, pos2(rect.right() - 3.0 * BUTTON_WIDTH - MINI_SLOT, rect.bottom()));
         let resp = ui.interact(drag, ui.scope_id().with("titlebar drag"), Sense::click_and_drag());
         // The window starts moving the moment the button goes down, not after egui has seen a
         // drag: the system takes over the mouse, so a drag that needs movement first can be
@@ -69,6 +71,14 @@ impl GuiApp {
         );
 
         self.draw_search_box(ui, rect);
+
+        let slot = Rect::from_min_size(pos2(rect.right() - 3.0 * BUTTON_WIDTH - MINI_SLOT, rect.top()), vec2(MINI_SLOT, rect.height()));
+        let mini = ui.interact(slot, ui.scope_id().with("mini button"), Sense::click()).on_hover_text("Mini player");
+        let color = if mini.hovered() { text } else { text.gamma_multiply(0.75) };
+        icons::paint(ui.painter(), Rect::from_center_size(slot.center(), vec2(16.0, 16.0)), Icon::Mini, color, false);
+        if mini.clicked() {
+            self.toggle_mini();
+        }
 
         Self::draw_window_buttons(ui, &ctx, rect, text);
     }

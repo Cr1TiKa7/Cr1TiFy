@@ -430,7 +430,7 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
             }
             return Ok(Some(Msg::MixSource(std::sync::Arc::new(found))));
         }
-        Action::LoadRediscover { total } => {
+        Action::LoadRediscover => {
             let today = crate::release_radar::today();
             let cached = crate::rediscover::load_cache();
             if let Some((day, list)) = &cached
@@ -438,6 +438,8 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
             {
                 return Ok(Some(Msg::Rediscover(std::sync::Arc::new(list.clone()))));
             }
+            // One song asked for tells how many there are.
+            let total = client.saved_tracks(1, 0).await.map_or(0, |p| p.total);
             let mut tracks = Vec::new();
             let mut failed = false;
             for offset in crate::rediscover::offsets(total, today) {

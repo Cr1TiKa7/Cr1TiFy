@@ -33,6 +33,8 @@ pub enum Icon {
     RepeatOne,
     /// A push pin: a pinned playlist.
     Pin,
+    /// A window with a small one in the corner: the mini player.
+    Mini,
 }
 
 /// Draws `icon` into `rect`. `filled` fills the shapes that have an outline and a solid form.
@@ -240,6 +242,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
             }
             line(&[(0.26, 0.50), (0.74, 0.50)]);
             line(&[(0.50, 0.50), (0.50, 0.90)]);
+        }
+        Icon::Mini => {
+            line(&[(0.10, 0.20), (0.90, 0.20), (0.90, 0.80), (0.10, 0.80), (0.10, 0.20)]);
+            bar(0.50, 0.46, 0.80, 0.70);
         }
         Icon::User => {
             painter.circle_stroke(p(0.5, 0.34), side * 0.17, stroke);

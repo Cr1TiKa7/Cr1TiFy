@@ -131,8 +131,8 @@ pub enum Action {
     /// Reads the start of these playlists (ID and name) for the mixes, or takes yesterday's
     /// copy of them.
     LoadMixSource { playlists: Vec<(String, String)> },
-    /// Reads a few pages of older liked songs for the "Rediscover" row (`total` liked songs).
-    LoadRediscover { total: u32 },
+    /// Reads a few pages of older liked songs for the "Rediscover" row.
+    LoadRediscover,
     /// Saves the songs of one of our own mixes as a new playlist of the user.
     SaveMix { name: String, uris: Vec<String> },
 }
