@@ -24,6 +24,7 @@ mod palette_view;
 mod plugin_view;
 mod queue_view;
 mod search_view;
+mod theme_import;
 mod stats_view;
 mod titlebar;
 mod update_view;
@@ -56,6 +57,7 @@ use icons::Icon;
 use update_view::{UpdateMsg, UpdateState};
 use dedup_view::{Dedup, DedupAnswer};
 use palette_view::Palette;
+use theme_import::{Import, ImportAnswer};
 use lyrics_view::{LyricsAnswer, LyricsState};
 use home_layout::HomeLayout;
 use search_view::SearchBox;
@@ -488,6 +490,10 @@ struct GuiApp {
     show_stats: bool,
     /// An artist page is open instead of the normal content.
     show_artist: bool,
+    /// The window that imports a theme from a link, and the answers of its downloads.
+    import: Option<Import>,
+    import_tx: mpsc::UnboundedSender<ImportAnswer>,
+    import_rx: mpsc::UnboundedReceiver<ImportAnswer>,
     /// The command palette while it is open.
     palette: Option<Palette>,
     /// The Now Playing page, and whether it fills the whole screen without the side bars.
@@ -568,6 +574,7 @@ impl GuiApp {
         }
         let (lyrics_tx, lyrics_rx) = mpsc::unbounded_channel();
         let (dedup_tx, dedup_rx) = mpsc::unbounded_channel();
+        let (import_tx, import_rx) = mpsc::unbounded_channel();
         let (update_tx, update_rx) = mpsc::unbounded_channel();
         let eq_dir = if cfg!(test) { None } else { crate::equalizer::config_dir() };
         let eq_settings = eq_dir.as_deref().map(crate::equalizer::load_settings).unwrap_or_default();
@@ -599,6 +606,9 @@ impl GuiApp {
             show_lyrics: false,
             show_stats: false,
             show_artist: false,
+            import: None,
+            import_tx,
+            import_rx,
             palette: None,
             show_now: false,
             now_fullscreen: false,
@@ -912,6 +922,7 @@ impl GuiApp {
         self.pump_updates();
         self.collect_lyrics();
         self.collect_dedup();
+        self.collect_theme_import();
         self.flush_eq();
         self.sync_texture(&ctx);
         self.check_theme_reload();
@@ -970,6 +981,7 @@ impl GuiApp {
         self.draw_settings(&ctx);
         self.draw_picker(&ctx);
         self.draw_dedup(&ctx);
+        self.draw_theme_import(&ctx);
         self.draw_palette(&ctx);
         self.handle_resize_edges(&ctx);
 
@@ -2096,6 +2108,9 @@ impl GuiApp {
                     Some(dir) => ui.label(rich(format!("Own themes: {}", dir.display()), 12.0, Color32::GRAY)),
                     None => ui.label(rich("No config directory for own themes", 12.0, Color32::GRAY)),
                 };
+                if ui.button("Import a theme from a link...").clicked() {
+                    self.open_theme_import();
+                }
                 if !self.theme.warnings.is_empty() {
                     ui.label(rich(format!("{} warnings, see the console", self.theme.warnings.len()), 12.0, Color32::LIGHT_RED));
                 }

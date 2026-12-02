@@ -29,6 +29,10 @@ pub(super) enum Cmd {
     CoverColors,
     FindDuplicates,
     CheckUpdates,
+    /// Opens the window that imports a theme from a link.
+    ImportTheme,
+    /// Imports the theme at this address right away.
+    ImportThemeFrom(String),
     /// A command of the plugin with this name.
     Plugin { plugin: String, command: String },
 }
@@ -113,6 +117,7 @@ impl GuiApp {
         add(Cmd::Like, "Like or unlike the playing song");
         add(Cmd::CoverColors, if self.cover_colors_on { "Colors from the cover: turn off" } else { "Colors from the cover: turn on" });
         add(Cmd::CheckUpdates, "Check for updates");
+        add(Cmd::ImportTheme, "Import a theme from a link...");
         if let Some(view) = self.app.detail_view()
             && view.tab != Tab::Albums
         {
@@ -189,6 +194,8 @@ impl GuiApp {
                 }
             }
             Cmd::CheckUpdates => self.start_update_check(true),
+            Cmd::ImportTheme => self.open_theme_import(),
+            Cmd::ImportThemeFrom(url) => self.start_theme_import(&url),
             Cmd::Plugin { plugin, command } => self.run_plugin_command(&plugin, &command),
         }
         self.run(actions);
@@ -197,7 +204,12 @@ impl GuiApp {
     pub(super) fn draw_palette(&mut self, ctx: &egui::Context) {
         let Some(palette) = &self.palette else { return };
         let (mut query, mut selected) = (palette.query.clone(), palette.selected);
-        let entries = filter(&self.palette_entries(), &query);
+        let mut entries = filter(&self.palette_entries(), &query);
+        // A pasted address is offered as a theme to import, at the top.
+        let typed = query.trim();
+        if typed.starts_with("http") && typed.contains("://") {
+            entries.insert(0, Entry { cmd: Cmd::ImportThemeFrom(typed.to_owned()), title: format!("Import theme from {typed}") });
+        }
         let last = entries.len().saturating_sub(1);
 
         // Keys first, so the text box does not use the arrows for the cursor.

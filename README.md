@@ -190,6 +190,10 @@ git push origin v0.1.0
 
 The look comes from a CSS file. Seven come with the program (`themes/*.css`): `spotify-dark` (default, neutral gray), `spotify` (black and green like the Spotify client), `glass` (frosted panels over the blurred cover), `daylight`, `synthwave`, and the two Spotube style themes `spotube-dark` and `spotube-light` (flat, with a pill navigation, rows of cards on the home page and the slider above the controls). A theme picks that layout with `--layout: spotube;` in `:root`. Pick one in Settings (saved for the next start) or with `--theme NAME`. Your own theme is a `.css` file in `%APPDATA%\cr1tify\themes` (the Settings popup shows the folder), or any file passed as `--theme path\to\file.css`. A file with the name of a built-in theme replaces it. A theme file is reloaded as soon as you save it, so you can edit while the window runs. Problems in a theme (unknown property, bad color) are printed to the console and skipped.
 
+**Import by link.** "Import a theme from a link..." in Settings or in the command palette (or paste the address into the palette) downloads a `.css` file and saves it in your themes folder, then switches to it. Only `https` links are taken, the file may be 128 KB at most, and the link of a file on GitHub (`.../blob/...`) or of a gist works as it is. A theme is only data (colors and sizes, nothing that runs), the file must style at least some of the known parts, and an imported file never replaces one that is there already: if the name is taken it becomes `name-2`.
+
+**Cover colors.** `--backdrop: cover;` in `:root` paints the blurred cover of the playing song behind the whole window (use see-through `rgba()` backgrounds for the panels) and `--cover-colors: on;` makes the accent and the page gradients follow the cover. `glass.css` is the example.
+
 ```css
 :root { --accent: #1ed760; }                       /* custom properties, var(--accent) */
 .sidebar { background: linear-gradient(to bottom, #242424, #141414); width: 232px; }
