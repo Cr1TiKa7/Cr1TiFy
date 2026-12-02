@@ -352,3 +352,15 @@ async fn play_without_a_fallback_or_with_a_chosen_device_does_not_retry() {
     assert!(client.play(PlayTarget::Resume, Some("other")).await.is_err());
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn playlist_add_at_sends_the_position() {
+    let (base, seen) = mock_server(vec![(200, r#"{"snapshot_id":"s"}"#)]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+
+    client.playlist_add_at("p", "spotify:track:a", 3).await.unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("POST /playlists/p/items "));
+    assert!(seen[0].contains(r#""position":3"#) && seen[0].contains(r#""uris":["spotify:track:a"]"#));
+}

@@ -93,6 +93,13 @@ enum Command {
         #[arg(required = true)]
         tracks: Vec<String>,
     },
+    /// List the songs a playlist has more than once, and with --remove take out the extra copies
+    PlaylistDuplicates {
+        playlist: String,
+        /// Remove the extra copies of exact duplicates (the first one stays where it is)
+        #[arg(long)]
+        remove: bool,
+    },
     /// Add tracks to your Liked Songs, or the current track if none are given
     Like { tracks: Vec<String> },
     /// Remove tracks from your Liked Songs, or the current track if none are given
@@ -403,6 +410,24 @@ async fn authed(client: &Client, command: Command) -> Result<()> {
             let uris = track_uris(&tracks)?;
             client.playlist_remove(&id, &uris).await?;
             println!("Removed {} track(s)", uris.len());
+        }
+        Command::PlaylistDuplicates { playlist, remove } => {
+            let id = playlist_id(&playlist)?;
+            let report = cr1tify::duplicates::scan(client, &id).await?;
+            for e in &report.exact {
+                println!("{} x {} - {}", e.positions.len(), e.name, e.artists);
+            }
+            for s in &report.similar {
+                println!("similar: {} - {} ({})", s.name, s.artists, s.albums.join(", "));
+            }
+            if report.is_clean() {
+                println!("No duplicates in {} entries", report.entries);
+            } else if remove {
+                let n = cr1tify::duplicates::remove_extra_copies(client, &id, &report).await?;
+                println!("Removed {n} extra cop{}", if n == 1 { "y" } else { "ies" });
+            } else if report.extra_copies() > 0 {
+                println!("{} extra cop(ies), run again with --remove to take them out", report.extra_copies());
+            }
         }
         Command::Like { tracks } => {
             let uris = tracks_or_current(client, &tracks).await?;

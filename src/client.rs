@@ -419,6 +419,18 @@ impl Client {
         Ok(())
     }
 
+    /// Puts one track into a playlist at a 0-based place.
+    pub async fn playlist_add_at(&self, playlist_id: &str, uri: &str, position: usize) -> Result<()> {
+        self.send(
+            Method::POST,
+            &format!("/playlists/{playlist_id}/items"),
+            &[],
+            Some(json!({ "uris": [uri], "position": position })),
+        )
+        .await
+        .map(drop)
+    }
+
     /// Moves one entry within a playlist. Both positions are 0-based; `to` is the
     /// position the entry has afterwards.
     pub async fn playlist_move(&self, playlist_id: &str, from: u32, to: u32) -> Result<()> {

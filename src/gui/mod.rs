@@ -10,6 +10,7 @@
 
 mod artist_view;
 mod audio_name;
+mod dedup_view;
 mod eq_view;
 mod home_layout;
 mod history_view;
@@ -49,6 +50,7 @@ use crate::{
 use crate::release_radar;
 use icons::Icon;
 use update_view::{UpdateMsg, UpdateState};
+use dedup_view::{Dedup, DedupAnswer};
 use lyrics_view::{LyricsAnswer, LyricsState};
 use home_layout::HomeLayout;
 use search_view::SearchBox;
@@ -488,6 +490,10 @@ struct GuiApp {
     lyrics_tx: mpsc::UnboundedSender<LyricsAnswer>,
     lyrics_rx: mpsc::UnboundedReceiver<LyricsAnswer>,
     lyrics_base: String,
+    /// The duplicate finder window of a playlist and the answers of its background jobs.
+    dedup: Option<Dedup>,
+    dedup_tx: mpsc::UnboundedSender<DedupAnswer>,
+    dedup_rx: mpsc::UnboundedReceiver<DedupAnswer>,
     /// The song the lyrics page shows, the scroll offset and until when the user scrolls.
     lyrics_key: Option<String>,
     lyrics_scroll: f32,
@@ -527,6 +533,7 @@ impl GuiApp {
             eprintln!("theme {}: {w}", theme.name);
         }
         let (lyrics_tx, lyrics_rx) = mpsc::unbounded_channel();
+        let (dedup_tx, dedup_rx) = mpsc::unbounded_channel();
         let (update_tx, update_rx) = mpsc::unbounded_channel();
         let eq_dir = if cfg!(test) { None } else { crate::equalizer::config_dir() };
         let eq_settings = eq_dir.as_deref().map(crate::equalizer::load_settings).unwrap_or_default();
@@ -576,6 +583,9 @@ impl GuiApp {
             lyrics_tx,
             lyrics_rx,
             lyrics_base: crate::lyrics::DEFAULT_BASE_URL.into(),
+            dedup: None,
+            dedup_tx,
+            dedup_rx,
             lyrics_key: None,
             lyrics_scroll: 0.0,
             lyrics_free_until: None,
@@ -828,6 +838,7 @@ impl GuiApp {
         self.pump(&ctx);
         self.pump_updates();
         self.collect_lyrics();
+        self.collect_dedup();
         self.flush_eq();
         self.sync_texture(&ctx);
         self.check_theme_reload();
@@ -869,6 +880,7 @@ impl GuiApp {
             .show(ui, |ui| self.draw_content(ui));
         self.draw_settings(&ctx);
         self.draw_picker(&ctx);
+        self.draw_dedup(&ctx);
         self.handle_resize_edges(&ctx);
 
         if (self.overlay_open()) && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1335,6 +1347,7 @@ impl GuiApp {
             _ => self.app.playlists.iter().find(|p| p.uri == view.uri).and_then(|p| image_url(&p.images)),
         };
         let mut actions = Vec::new();
+        let mut find_duplicates = false;
         ui.horizontal_top(|ui| {
             let size = 168.0;
             let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
@@ -1361,6 +1374,9 @@ impl GuiApp {
                     if self.round_play_button(ui, 44.0).clicked() {
                         actions.push(Action::Play(PlayTarget::Context(view.uri.clone())));
                     }
+                    if view.tab != Tab::Albums && ui.button("Find duplicates").clicked() {
+                        find_duplicates = true;
+                    }
                     if ui.button("Back").clicked() {
                         self.app.go_back();
                     }
@@ -1368,6 +1384,9 @@ impl GuiApp {
             });
         });
         ui.add_space(18.0);
+        if find_duplicates {
+            self.start_dedup(&view.uri, &view.name);
+        }
         self.run(actions);
     }
 
@@ -2460,6 +2479,23 @@ mod tests {
         assert!(gui.show_lyrics && !gui.lyrics.contains_key("a") && gui.lyrics.contains_key("b"));
         gui.toggle_lyrics();
         assert!(!gui.show_lyrics);
+    }
+
+    #[tokio::test]
+    async fn the_duplicate_window_follows_its_background_jobs() {
+        use crate::duplicates::Report;
+        use dedup_view::DedupEvent;
+        let mut gui = gui();
+        gui.dedup = Some(Dedup::new("p1", "spotify:playlist:p1", "Mix"));
+        // An answer for another playlist is ignored.
+        gui.dedup_tx.send(("other".into(), DedupEvent::Scanned(Err("x".into())))).unwrap();
+        gui.dedup_tx.send(("p1".into(), DedupEvent::Scanned(Ok(Report::default())))).unwrap();
+        gui.collect_dedup();
+        assert!(gui.dedup.is_some());
+        gui.dedup_tx.send(("p1".into(), DedupEvent::Removed(Ok(2)))).unwrap();
+        gui.collect_dedup();
+        assert!(gui.dedup.is_none(), "the window closes after the removal");
+        assert_eq!(gui.app.status.as_ref().map(|s| s.text.as_str()), Some("Removed 2 extra copies from Mix"));
     }
 
     #[tokio::test]
