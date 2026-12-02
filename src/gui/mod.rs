@@ -1763,7 +1763,7 @@ impl GuiApp {
         let top = Rect::from_center_size(pos2(area.center().x, mid - 22.0), vec2(area.width(), 18.0));
         ui.scope_builder(UiBuilder::new().max_rect(top).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
             if let Some(vol) = self.app.volume()
-                && let Some(v) = self.slider(ui, vol as f64, 100.0, area.width().min(190.0))
+                && let Some(v) = self.slider(ui, vol as f64, 100.0, area.width().min(VOLUME_WIDTH))
             {
                 actions.extend(self.app.set_volume_to(v as u8));
             }
@@ -1951,6 +1951,8 @@ fn shortcut_actions(app: &mut App, pressed: &dyn Fn(egui::Key, bool) -> bool) ->
     actions
 }
 
+/// Width of the volume slider in the player bar.
+const VOLUME_WIDTH: f32 = 110.0;
 const TOAST_SECS: f32 = 4.0;
 const TOAST_ERROR_SECS: f32 = 8.0;
 
