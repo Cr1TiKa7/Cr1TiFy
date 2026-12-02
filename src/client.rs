@@ -305,11 +305,42 @@ impl Client {
 
     /// The albums and singles of an artist, newest first.
     pub async fn artist_albums(&self, artist_id: &str, limit: u32) -> Result<Page<Album>> {
+        self.artist_albums_page(artist_id, limit, 0).await
+    }
+
+    /// One page of the albums and singles of an artist (Spotify allows at most 10 per page).
+    pub async fn artist_albums_page(&self, artist_id: &str, limit: u32, offset: u32) -> Result<Page<Album>> {
         self.get(
             &format!("/artists/{artist_id}/albums"),
-            &[("include_groups", "album,single".to_owned()), ("limit", limit.to_string())],
+            &[("include_groups", "album,single".to_owned()), ("limit", limit.to_string()), ("offset", offset.to_string())],
         )
         .await
+    }
+
+    /// The best known songs of an artist. Spotify has taken the top tracks endpoint away from
+    /// new apps in some regions, so when it answers nothing the songs of the artist that a
+    /// search finds are used instead.
+    pub async fn artist_top_tracks(&self, artist_id: &str, name: &str) -> Result<Vec<Track>> {
+        #[derive(serde::Deserialize)]
+        struct Body {
+            #[serde(default)]
+            tracks: Vec<Track>,
+        }
+        let top: Result<Body> = self.get(&format!("/artists/{artist_id}/top-tracks"), &[("market", "from_token".to_owned())]).await;
+        if let Ok(body) = top
+            && !body.tracks.is_empty()
+        {
+            return Ok(body.tracks);
+        }
+        let query = format!("artist:\"{}\"", name.replace('"', ""));
+        let found = self.search(&query, &[SearchType::Track], 10).await?;
+        Ok(found
+            .tracks
+            .map(|p| p.items)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.artists.iter().any(|a| a.id.as_deref() == Some(artist_id)))
+            .collect())
     }
 
     /// Artists you follow. Pass the cursor of the previous page to continue.

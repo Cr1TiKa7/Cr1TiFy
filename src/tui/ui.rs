@@ -385,6 +385,7 @@ mod tests {
                 }],
                 release_date: Some("2024-06-05".into()),
                 total_tracks: Some(19),
+                album_type: None,
                 images: Vec::new(),
             }],
             total: 218,

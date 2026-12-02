@@ -69,6 +69,9 @@ pub struct Album {
     pub release_date: Option<String>,
     #[serde(default)]
     pub total_tracks: Option<u32>,
+    /// "album", "single" or "compilation".
+    #[serde(default)]
+    pub album_type: Option<String>,
     #[serde(default)]
     pub images: Vec<Image>,
 }

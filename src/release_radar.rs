@@ -96,6 +96,7 @@ mod tests {
             artists: Vec::new(),
             release_date: Some(date.into()),
             total_tracks: None,
+            album_type: None,
             images: Vec::new(),
         }
     }

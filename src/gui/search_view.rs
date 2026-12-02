@@ -341,7 +341,10 @@ impl GuiApp {
                 actions.extend(self.app.submit_search());
                 actions
             }
-            Kind::Artist => vec![Action::Play(PlayTarget::Context(row.uri.clone()))],
+            Kind::Artist => {
+                self.open_artist_by_uri(&row.uri, &row.title, row.image.clone());
+                Vec::new()
+            }
             Kind::Track => vec![Action::Play(PlayTarget::Uris(vec![row.uri.clone()]))],
             Kind::Album => {
                 let Some(id) = row.id.clone() else { return Vec::new() };

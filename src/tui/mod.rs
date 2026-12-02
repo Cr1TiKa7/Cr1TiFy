@@ -147,6 +147,20 @@ pub fn dispatch(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, action: Act
 
 /// The releases of the last weeks of the (up to 50) followed artists. One request per
 /// artist, one after the other, in the background.
+/// The releases of an artist, three pages of ten at most.
+async fn load_artist_albums(client: &Client, id: &str) -> crate::error::Result<Vec<crate::models::Album>> {
+    let mut all = Vec::new();
+    for page in 0..3 {
+        let items = client.artist_albums_page(id, 10, page * 10).await?.items;
+        let full = items.len() == 10;
+        all.extend(items);
+        if !full {
+            break;
+        }
+    }
+    Ok(all)
+}
+
 async fn load_radar(client: &Client) -> Result<Vec<Album>> {
     let artists = client.followed_artists(PAGE, None).await?.items;
     let mut albums = Vec::new();
@@ -267,6 +281,17 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
             return Ok(Some(Msg::Notice("Removed from Liked Songs".into())));
         }
         Action::LoadQueue => return Ok(Some(Msg::Queue(client.queue().await?))),
+        Action::LoadArtist { id, name } => {
+            let (tracks, albums) = tokio::join!(client.artist_top_tracks(&id, &name), load_artist_albums(client, &id));
+            return Ok(Some(match (tracks, albums) {
+                (Err(e), Err(_)) => Msg::ArtistFailed { id, error: e.to_string() },
+                (tracks, albums) => Msg::ArtistLoaded {
+                    id,
+                    tracks: tracks.unwrap_or_default(),
+                    albums: albums.unwrap_or_default(),
+                },
+            }));
+        }
         Action::LoadRadar => return Ok(Some(Msg::Radar(load_radar(client).await?))),
         Action::LoadStats => return Ok(Some(stats_message(load_stats(client).await))),
         Action::GrantStats => {

@@ -184,6 +184,9 @@ impl GuiApp {
             match (event, item) {
                 (CardEvent::Open, HomeItem::Playlists) => actions.extend(self.open_playlist(i)),
                 (CardEvent::Open, HomeItem::Albums) => actions.extend(self.open_album(i)),
+                (CardEvent::Open, HomeItem::Artists | HomeItem::TopArtists) => {
+                    self.open_artist_by_uri(&card.uri, &card.title, card.image.clone());
+                }
                 (CardEvent::Open, HomeItem::Radar) => actions.extend(self.open_radar_album(i)),
                 (CardEvent::Open | CardEvent::Play, HomeItem::TopTracks) => {
                     actions.push(Action::Play(PlayTarget::Uris(vec![card.uri.clone()])));

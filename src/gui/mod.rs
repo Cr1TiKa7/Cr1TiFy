@@ -8,6 +8,7 @@
 //! the same [`Action`]s are executed against the API in background tasks, and the answers
 //! come back as [`Msg`]. This module draws that state and turns clicks into calls on [`App`].
 
+mod artist_view;
 mod audio_name;
 mod eq_view;
 mod home_layout;
@@ -461,6 +462,8 @@ struct GuiApp {
     show_lyrics: bool,
     /// The statistics page is open instead of the normal content.
     show_stats: bool,
+    /// An artist page is open instead of the normal content.
+    show_artist: bool,
     /// The queue panel at the right edge is open. It and the lyrics exclude each other.
     show_queue: bool,
     queue_refresh_at: Option<Instant>,
@@ -554,6 +557,7 @@ impl GuiApp {
             show_settings: false,
             show_lyrics: false,
             show_stats: false,
+            show_artist: false,
             show_queue: false,
             queue_refresh_at: None,
             queue_polled: Instant::now(),
@@ -867,7 +871,7 @@ impl GuiApp {
         self.draw_picker(&ctx);
         self.handle_resize_edges(&ctx);
 
-        if (self.show_lyrics || self.show_stats) && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if (self.overlay_open()) && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.close_overlays();
         }
         if !ctx.egui_wants_keyboard_input() {
@@ -929,7 +933,7 @@ impl GuiApp {
         ui.scope_builder(UiBuilder::new().max_rect(nav), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             let current = section(self.app.tab);
-            let lyrics = self.show_lyrics || self.show_stats;
+            let lyrics = self.overlay_open();
             let browse = self.sidebar_item(ui, Icon::Home, "Browse", !lyrics && self.app.tab == Tab::Playing);
             if self.radar_due() {
                 let dot = pos2(browse.rect.right() - 24.0, browse.rect.center().y);
@@ -1000,7 +1004,7 @@ impl GuiApp {
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
             let back = Rect::from_center_size(pos2(row.left() + 34.0, row.center().y), vec2(26.0, 26.0));
             let resp = ui.interact(back, ui.scope_id().with("back"), Sense::click());
-            let can_go = self.show_lyrics || self.show_stats || self.app.can_go_back();
+            let can_go = self.overlay_open() || self.app.can_go_back();
             if resp.hovered() && can_go {
                 ui.painter().rect_filled(back, 13.0, Color32::from_white_alpha(22));
             }
@@ -1008,7 +1012,7 @@ impl GuiApp {
             let color = if can_go { color } else { color.gamma_multiply(0.4) };
             icons::paint(ui.painter(), Rect::from_center_size(back.center(), vec2(16.0, 16.0)), Icon::Back, color, false);
             if resp.clicked() {
-                if self.show_lyrics || self.show_stats {
+                if self.overlay_open() {
                     self.close_overlays();
                 } else {
                     actions.extend(self.app.go_back());
@@ -1017,7 +1021,7 @@ impl GuiApp {
             ui.add_space(2.0);
 
             let current = section(self.app.tab);
-            let lyrics = self.show_lyrics || self.show_stats;
+            let lyrics = self.overlay_open();
             if self.sidebar_item(ui, Icon::Home, "Home", !lyrics && current == Section::Home).clicked() {
                 self.close_overlays();
                 actions.extend(self.app.switch_tab(Tab::Playing));
@@ -1145,6 +1149,11 @@ impl GuiApp {
         }
         if self.show_stats {
             self.draw_stats(ui, rect);
+            self.draw_toast(ui, rect);
+            return;
+        }
+        if self.show_artist {
+            self.draw_artist(ui, rect);
             self.draw_toast(ui, rect);
             return;
         }
@@ -1597,6 +1606,9 @@ impl GuiApp {
                     let Some(card) = items.get(idx) else { break };
                     let rect = self.card_rect(row, c);
                     match self.card(ui, rect, idx, card, round) {
+                        Some(CardEvent::Open) if self.app.tab == Tab::Artists => {
+                            self.open_artist_by_uri(&card.uri, &card.title, card.image.clone());
+                        }
                         Some(CardEvent::Open) => {
                             actions.extend(self.app.select(idx));
                             actions.extend(self.app.activate());
@@ -2173,6 +2185,7 @@ mod tests {
             }],
             release_date: Some("2013-05-17".into()),
             total_tracks: Some(13),
+            album_type: None,
             images: vec![image(640), image(300), image(64)],
         }
     }

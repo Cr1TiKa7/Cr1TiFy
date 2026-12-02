@@ -89,6 +89,7 @@ impl GuiApp {
     pub(super) fn close_overlays(&mut self) {
         self.show_lyrics = false;
         self.show_stats = false;
+        self.show_artist = false;
     }
 
     /// Opens the statistics page and loads the data if it is not there yet.
@@ -226,7 +227,7 @@ impl GuiApp {
                         let image = crate::models::pick_image(&artist.images, 64).map(|i| i.url.clone());
                         let sub = artist.genres.first().cloned().unwrap_or_default();
                         if self.stat_row(ui, ("artist", i), i + 1, image.as_deref(), &artist.name, &sub, true) {
-                            actions.push(Action::Play(PlayTarget::Context(artist.uri.clone())));
+                            self.open_artist_page(artist, image.clone());
                         }
                     }
                 });

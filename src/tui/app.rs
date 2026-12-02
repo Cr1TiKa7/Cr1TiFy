@@ -99,6 +99,8 @@ pub enum Action {
     /// Loads followed artists, continuing after the cursor of the previous page.
     LoadArtists { after: Option<String> },
     LoadQueue,
+    /// Loads the page of an artist: best known songs and releases.
+    LoadArtist { id: String, name: String },
     /// Looks up the newest releases of the followed artists.
     LoadRadar,
     /// Loads the listening statistics (top tracks and artists, recently played).
@@ -161,6 +163,8 @@ pub enum Msg {
     /// A page of followed artists. `next` is the cursor for the following page.
     Artists { artists: Vec<Artist>, total: u32, next: Option<String>, append: bool },
     Queue(Queue),
+    ArtistLoaded { id: String, tracks: Vec<Track>, albums: Vec<Album> },
+    ArtistFailed { id: String, error: String },
     /// The newest releases of the followed artists, newest first.
     Radar(Vec<Album>),
     Stats(std::sync::Arc<Stats>),
@@ -182,6 +186,42 @@ pub enum Msg {
     Cover { url: String, image: Option<image::RgbImage> },
     Notice(String),
     Error(String),
+}
+
+/// What the artist page shows.
+#[derive(Debug, Clone, Default)]
+pub struct ArtistView {
+    pub id: String,
+    pub name: String,
+    pub uri: String,
+    pub image: Option<String>,
+    pub genres: Vec<String>,
+    pub tracks: Vec<Track>,
+    pub albums: Vec<Album>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+/// The ID in `spotify:artist:ID`.
+pub fn artist_id(uri: &str) -> Option<&str> {
+    uri.strip_prefix("spotify:artist:").filter(|id| !id.is_empty())
+}
+
+impl App {
+    /// Opens the page of an artist and asks for its songs and releases.
+    pub fn open_artist(&mut self, artist: &Artist, image: Option<String>) -> Vec<Action> {
+        let Some(id) = artist.id.clone().or_else(|| artist_id(&artist.uri).map(str::to_owned)) else { return Vec::new() };
+        self.artist = Some(ArtistView {
+            id: id.clone(),
+            name: artist.name.clone(),
+            uri: artist.uri.clone(),
+            image,
+            genres: artist.genres.clone(),
+            loading: true,
+            ..ArtistView::default()
+        });
+        vec![Action::LoadArtist { id, name: artist.name.clone() }]
+    }
 }
 
 /// The tracks of one playlist or album, opened from a list on `tab`.
@@ -271,6 +311,8 @@ pub struct App {
     /// New releases of the followed artists, for the home page.
     pub radar: Vec<Album>,
     pub stats: StatsState,
+    /// The artist page that is open, or was opened last.
+    pub artist: Option<ArtistView>,
     pub search_input: String,
     /// The newest suggestions and the text they were asked for.
     pub suggestions: Option<(String, SearchResults)>,
@@ -321,6 +363,7 @@ impl App {
             queue: None,
             radar: Vec::new(),
             stats: StatsState::Idle,
+            artist: None,
             search_input: String::new(),
             suggestions: None,
             search_editing: false,
@@ -1043,6 +1086,19 @@ impl App {
             Msg::Queue(q) => self.queue = Some(q),
             Msg::Radar(albums) => self.radar = albums,
             Msg::Stats(stats) => self.stats = StatsState::Ready(stats),
+            Msg::ArtistLoaded { id, tracks, albums } => {
+                if let Some(view) = self.artist.as_mut().filter(|v| v.id == id) {
+                    view.tracks = tracks;
+                    view.albums = albums;
+                    view.loading = false;
+                }
+            }
+            Msg::ArtistFailed { id, error } => {
+                if let Some(view) = self.artist.as_mut().filter(|v| v.id == id) {
+                    view.loading = false;
+                    view.error = Some(error);
+                }
+            }
             Msg::StatsDenied => self.stats = StatsState::Denied,
             Msg::StatsFailed(e) => self.stats = StatsState::Failed(e),
             Msg::Me(name) => self.user_name = Some(name),
@@ -1507,6 +1563,7 @@ mod tests {
             artists: Vec::new(),
             release_date: Some("2024-06-05".into()),
             total_tracks: Some(10),
+            album_type: None,
             images: Vec::new(),
         }
     }
