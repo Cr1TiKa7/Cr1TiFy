@@ -69,6 +69,30 @@ pub fn reminder_due(seen: Option<u64>, today: u64) -> bool {
     seen.is_none_or(|s| s < latest_friday(today))
 }
 
+const CACHE_FILE: &str = "release-radar-cache.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Cache {
+    day: u64,
+    albums: Vec<Album>,
+}
+
+/// The radar saved by an earlier start and the day it was made. One request per followed
+/// artist is a lot for Spotify's limits, so the radar is asked for once a day only.
+pub fn load_cache() -> Option<(u64, Vec<Album>)> {
+    let cache: Cache = serde_json::from_slice(&fs::read(config_dir()?.join(CACHE_FILE)).ok()?).ok()?;
+    Some((cache.day, cache.albums))
+}
+
+pub fn save_cache(day: u64, albums: &[Album]) {
+    if let Some(dir) = config_dir()
+        && let Ok(bytes) = serde_json::to_vec(&Cache { day, albums: albums.to_vec() })
+    {
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(dir.join(CACHE_FILE), bytes);
+    }
+}
+
 const SEEN_FILE: &str = "release-radar-seen";
 
 /// The day the user last opened the radar here.

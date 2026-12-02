@@ -9,11 +9,37 @@ use crate::tui::app::artist_id;
 /// How many songs the "Popular" list shows.
 const POPULAR: usize = 5;
 
+/// Which releases the discography shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Disco {
+    #[default]
+    All,
+    /// Albums, EPs and compilations.
+    Albums,
+    Singles,
+}
+
+/// Spotify calls EPs "single" as well, so a release with four songs or more counts as an EP.
+fn is_single(album: &Album) -> bool {
+    album.album_type.as_deref() == Some("single") && album.total_tracks.unwrap_or(1) <= 3
+}
+
+impl Disco {
+    fn shows(self, album: &Album) -> bool {
+        match self {
+            Disco::All => true,
+            Disco::Albums => !is_single(album),
+            Disco::Singles => is_single(album),
+        }
+    }
+}
+
 /// "2024  \u{b7}  Album".
 fn release_line(album: &Album) -> String {
     let year = album.release_date.as_deref().and_then(|d| d.get(..4)).unwrap_or("");
     let kind = match album.album_type.as_deref() {
-        Some("single") => "Single",
+        Some("single") if is_single(album) => "Single",
+        Some("single") => "EP",
         Some("compilation") => "Compilation",
         _ => "Album",
     };
@@ -110,11 +136,23 @@ impl GuiApp {
                     ui.add_space(20.0);
                 }
                 if !view.albums.is_empty() {
-                    ui.label(rich("Discography", 22.0, title));
+                    ui.horizontal(|ui| {
+                        ui.label(rich("Discography", 22.0, title));
+                        ui.add_space(12.0);
+                        for (kind, label) in [(Disco::All, "All"), (Disco::Albums, "Albums & EPs"), (Disco::Singles, "Singles")] {
+                            if ui.selectable_label(self.disco == kind, rich(label, 14.0, Color32::PLACEHOLDER)).clicked() {
+                                self.disco = kind;
+                            }
+                        }
+                    });
                     ui.add_space(8.0);
                     let cols = self.card_columns(ui.available_width());
                     let h = self.card_height();
-                    for (r, chunk) in view.albums.chunks(cols).enumerate() {
+                    let shown: Vec<&Album> = view.albums.iter().filter(|a| self.disco.shows(a)).collect();
+                    if shown.is_empty() {
+                        ui.label(rich("Nothing of this kind", 14.0, muted));
+                    }
+                    for (r, chunk) in shown.chunks(cols).enumerate() {
                         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
                         for (c, album) in chunk.iter().enumerate() {
                             let card = Card { title: album.name.clone(), subtitle: release_line(album), uri: album.uri.clone(), image: image_url(&album.images) };
@@ -154,5 +192,19 @@ mod tests {
         assert_eq!(release_line(&album(Some("2024-05-03"), Some("single"))), "2024  \u{b7}  Single");
         assert_eq!(release_line(&album(Some("1999"), Some("album"))), "1999  \u{b7}  Album");
         assert_eq!(release_line(&album(None, None)), "Album");
+    }
+
+    #[test]
+    fn eps_count_with_the_albums_and_the_discography_can_be_filtered() {
+        let release = |kind: &str, tracks: u32| -> Album {
+            serde_json::from_value(serde_json::json!({ "name": "x", "album_type": kind, "total_tracks": tracks })).unwrap()
+        };
+        let (single, ep, album, compilation) = (release("single", 2), release("single", 5), release("album", 12), release("compilation", 20));
+        assert_eq!(release_line(&ep), "EP");
+        for a in [&single, &ep, &album, &compilation] {
+            assert!(Disco::All.shows(a));
+        }
+        assert!(Disco::Singles.shows(&single) && !Disco::Singles.shows(&ep) && !Disco::Singles.shows(&album));
+        assert!(!Disco::Albums.shows(&single) && Disco::Albums.shows(&ep) && Disco::Albums.shows(&album) && Disco::Albums.shows(&compilation));
     }
 }

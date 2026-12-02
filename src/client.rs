@@ -24,6 +24,8 @@ pub const API_BASE: &str = "https://api.spotify.com/v1";
 const REFRESH_MARGIN_SECS: u64 = 60;
 /// Spotify accepts at most 40 URIs per library call and 100 per playlist call.
 const LIBRARY_CHUNK: usize = 40;
+/// How many pages of ten a search-based artist page reads.
+const SEARCH_PAGES: u32 = 3;
 const PLAYLIST_CHUNK: usize = 100;
 
 pub struct Client {
@@ -336,21 +338,85 @@ impl Client {
             #[serde(default)]
             tracks: Vec<Track>,
         }
-        let top: Result<Body> = self.get(&format!("/artists/{artist_id}/top-tracks"), &[("market", "from_token".to_owned())]).await;
+        // The endpoint is gone for many apps and answers late, so do not wait long for it.
+        let top: Result<Body> = match tokio::time::timeout(
+            Duration::from_secs(4),
+            self.get(&format!("/artists/{artist_id}/top-tracks"), &[("market", "from_token".to_owned())]),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => Err(Error::InvalidInput("top tracks timed out".into())),
+        };
         if let Ok(body) = top
             && !body.tracks.is_empty()
         {
             return Ok(body.tracks);
         }
+        // A search returns few songs per page (about five), so read a few pages and keep the
+        // songs of this artist, each title once.
         let query = format!("artist:\"{}\"", name.replace('"', ""));
-        let found = self.search(&query, &[SearchType::Track], 10).await?;
-        Ok(found
-            .tracks
-            .map(|p| p.items)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|t| t.artists.iter().any(|a| a.id.as_deref() == Some(artist_id)))
-            .collect())
+        let mut songs: Vec<Track> = Vec::new();
+        let mut last_error = None;
+        for page in 0..SEARCH_PAGES {
+            match self.search_page(&query, SearchType::Track, page * 10).await {
+                Ok(found) => {
+                    let items = found.tracks.map(|p| p.items).unwrap_or_default();
+                    let empty = items.is_empty();
+                    for t in items.into_iter().filter(|t| t.artists.iter().any(|a| a.id.as_deref() == Some(artist_id))) {
+                        if !songs.iter().any(|s| s.name.eq_ignore_ascii_case(&t.name)) {
+                            songs.push(t);
+                        }
+                    }
+                    if empty {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    last_error = Some(e);
+                    break;
+                }
+            }
+        }
+        match (songs.is_empty(), last_error) {
+            (true, Some(e)) => Err(e),
+            _ => Ok(songs),
+        }
+    }
+
+    /// The releases of an artist found by a search, for when the albums endpoint refuses the
+    /// app (Spotify limits it hard). Only releases the artist is on, newest first, each once.
+    pub async fn artist_albums_by_search(&self, artist_id: &str, name: &str) -> Result<Vec<Album>> {
+        let query = format!("artist:\"{}\"", name.replace('"', ""));
+        let mut albums: Vec<Album> = Vec::new();
+        for page in 0..SEARCH_PAGES {
+            let found = self.search_page(&query, SearchType::Album, page * 10).await;
+            let items = match found {
+                Ok(f) => f.albums.map(|p| p.items).unwrap_or_default(),
+                Err(e) if albums.is_empty() => return Err(e),
+                Err(_) => break,
+            };
+            let full = items.len() >= 10;
+            for a in items.into_iter().filter(|a| a.artists.iter().any(|x| x.id.as_deref() == Some(artist_id))) {
+                // The same release often shows up twice (other editions): list its title once.
+                if !albums.iter().any(|x| x.id == a.id || (x.name.eq_ignore_ascii_case(&a.name) && x.album_type == a.album_type)) {
+                    albums.push(a);
+                }
+            }
+            if !full {
+                break;
+            }
+        }
+        albums.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+        Ok(albums)
+    }
+
+    async fn search_page(&self, query: &str, kind: SearchType, offset: u32) -> Result<SearchResults> {
+        self.get(
+            "/search",
+            &[("q", query.to_owned()), ("type", kind.as_str().to_owned()), ("limit", "10".to_owned()), ("offset", offset.to_string())],
+        )
+        .await
     }
 
     /// Artists you follow. Pass the cursor of the previous page to continue.

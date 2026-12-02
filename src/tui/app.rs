@@ -19,7 +19,7 @@ const LIKED_PLAY_BATCH: usize = 50;
 /// Start loading the next page when the selection is this close to the end of the list.
 const LOAD_AHEAD: usize = 10;
 /// Covers are fetched in the smallest size that is at least this wide.
-const COVER_MIN_WIDTH: u32 = 300;
+const COVER_MIN_WIDTH: u32 = 640;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -754,6 +754,11 @@ impl App {
     fn move_and_load(&mut self, delta: isize) -> Vec<Action> {
         self.move_selection(delta);
         self.load_more_near(self.selection())
+    }
+
+    /// Whether a next page of a list is being loaded right now.
+    pub fn is_loading_more(&self) -> bool {
+        self.loading_more
     }
 
     /// Starts loading the next page if row `pos` is close to the end of the loaded rows and
@@ -1780,7 +1785,7 @@ mod tests {
         let mut app = App::new();
         assert_eq!(app.take_cover_request(), None);
         app.apply(Msg::Playback(Some(state_with_cover(&[("big", 640), ("mid", 300), ("small", 64)]))));
-        assert_eq!(app.take_cover_request().as_deref(), Some("mid"));
+        assert_eq!(app.take_cover_request().as_deref(), Some("big"));
         // Every poll brings the same track again, but the cover is not asked for twice.
         app.apply(Msg::Playback(Some(state_with_cover(&[("big", 640), ("mid", 300), ("small", 64)]))));
         assert_eq!(app.take_cover_request(), None);

@@ -15,7 +15,11 @@ pub struct Palette {
 }
 
 /// Side of the blur image in pixels.
-const BLUR_SIDE: usize = 24;
+const BLUR_SIDE: usize = 96;
+/// Radius (in cells of the blur image) and number of the box blur passes: three passes
+/// come close to a Gaussian blur.
+const BLUR_RADIUS: usize = 5;
+const BLUR_PASSES: usize = 3;
 const HUE_BUCKETS: usize = 12;
 /// Brightness (0 to 255) of the tint at most, and of the accent at least.
 const TINT_MAX: f32 = 105.0;
@@ -112,27 +116,63 @@ pub fn palette(img: &RgbImage) -> Palette {
     Palette { tint: rgb(tint), accent: rgb(accent) }
 }
 
-/// A 24 x 24 average of the cover. Shown stretched over the window with linear filtering
-/// it is a smooth blur.
+/// A soft blur of the cover: its average on a 96 x 96 grid, blurred some more. Stretched over
+/// the window with linear filtering it has no visible blocks.
 pub fn blur_image(img: &RgbImage) -> egui::ColorImage {
     let (w, h) = (img.width().max(1) as usize, img.height().max(1) as usize);
-    let mut sums = vec![[0u32; 4]; BLUR_SIDE * BLUR_SIDE];
-    for (x, y, p) in img.enumerate_pixels() {
-        let cell = (y as usize * BLUR_SIDE / h) * BLUR_SIDE + (x as usize * BLUR_SIDE / w);
-        let s = &mut sums[cell];
-        s[0] += p[0] as u32;
-        s[1] += p[1] as u32;
-        s[2] += p[2] as u32;
-        s[3] += 1;
+    let span = |c: usize, len: usize| {
+        let from = (c * len / BLUR_SIDE).min(len - 1);
+        (from, ((c + 1) * len / BLUR_SIDE).clamp(from + 1, len))
+    };
+    let mut chan: [Vec<f32>; 3] = std::array::from_fn(|_| vec![0f32; BLUR_SIDE * BLUR_SIDE]);
+    for cy in 0..BLUR_SIDE {
+        let (y0, y1) = span(cy, h);
+        for cx in 0..BLUR_SIDE {
+            let (x0, x1) = span(cx, w);
+            let mut sum = [0f32; 3];
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = img.get_pixel(x as u32, y as u32);
+                    sum[0] += p[0] as f32;
+                    sum[1] += p[1] as f32;
+                    sum[2] += p[2] as f32;
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as f32;
+            for c in 0..3 {
+                chan[c][cy * BLUR_SIDE + cx] = sum[c] / n;
+            }
+        }
     }
-    let pixels = sums
-        .iter()
-        .map(|s| {
-            let n = s[3].max(1);
-            Color32::from_rgb((s[0] / n) as u8, (s[1] / n) as u8, (s[2] / n) as u8)
-        })
+    for ch in &mut chan {
+        for _ in 0..BLUR_PASSES {
+            box_blur(ch, BLUR_SIDE, BLUR_RADIUS, true);
+            box_blur(ch, BLUR_SIDE, BLUR_RADIUS, false);
+        }
+    }
+    let pixels = (0..BLUR_SIDE * BLUR_SIDE)
+        .map(|i| Color32::from_rgb(chan[0][i].round() as u8, chan[1][i].round() as u8, chan[2][i].round() as u8))
         .collect();
     egui::ColorImage::new([BLUR_SIDE, BLUR_SIDE], pixels)
+}
+
+/// One box blur pass along rows (`horizontal`) or columns of a `side` x `side` grid. The
+/// edges repeat their outermost cell.
+fn box_blur(v: &mut [f32], side: usize, radius: usize, horizontal: bool) {
+    let mut line = vec![0f32; side];
+    let window = (2 * radius + 1) as f32;
+    for outer in 0..side {
+        let at = |inner: usize| if horizontal { outer * side + inner } else { inner * side + outer };
+        for (i, slot) in line.iter_mut().enumerate() {
+            *slot = v[at(i)];
+        }
+        let get = |i: isize| line[i.clamp(0, side as isize - 1) as usize];
+        let mut sum: f32 = (-(radius as isize)..=radius as isize).map(get).sum();
+        for i in 0..side {
+            v[at(i)] = sum / window;
+            sum += get(i as isize + radius as isize + 1) - get(i as isize - radius as isize);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -178,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn the_blur_image_averages_blocks() {
+    fn the_blur_image_is_smooth_and_keeps_the_colors() {
         let mut img = solid(0, 0, 0);
         for y in 0..64 {
             for x in 32..64 {
@@ -187,7 +227,17 @@ mod tests {
         }
         let blur = blur_image(&img);
         assert_eq!(blur.resolution(), [BLUR_SIDE, BLUR_SIDE]);
-        assert_eq!(blur.pixels()[0], Color32::from_rgb(0, 0, 0));
-        assert_eq!(blur.pixels()[BLUR_SIDE - 1], Color32::from_rgb(200, 100, 0));
+        let row = BLUR_SIDE / 2 * BLUR_SIDE;
+        // Dark on the left, orange on the right, and no jump between neighbours.
+        assert!(blur.pixels()[row].r() < 10);
+        assert!(blur.pixels()[row + BLUR_SIDE - 1].r() > 190);
+        let steps = (1..BLUR_SIDE).map(|x| blur.pixels()[row + x].r().abs_diff(blur.pixels()[row + x - 1].r()));
+        assert!(steps.max().unwrap() < 25, "a hard edge is left");
+    }
+
+    #[test]
+    fn a_flat_cover_stays_flat_even_when_small() {
+        let blur = blur_image(&RgbImage::from_pixel(8, 8, image::Rgb([40, 80, 120])));
+        assert!(blur.pixels().iter().all(|c| *c == Color32::from_rgb(40, 80, 120)));
     }
 }

@@ -35,22 +35,43 @@ pub enum Icon {
 
 /// Draws `icon` into `rect`. `filled` fills the shapes that have an outline and a solid form.
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: bool) {
-    let side = rect.width().min(rect.height());
-    let rect = Rect::from_center_size(rect.center(), vec2(side, side));
+    // Crisp edges: sizes and positions are laid on whole physical pixels, and lines are a
+    // whole number of pixels wide with their middle on a pixel (odd) or an edge (even).
+    let ppp = painter.pixels_per_point();
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let side = snap(rect.width().min(rect.height()));
+    let rect = Rect::from_min_size(
+        Pos2::new(snap(rect.center().x - side / 2.0), snap(rect.center().y - side / 2.0)),
+        vec2(side, side),
+    );
     let p = |x: f32, y: f32| rect.min + vec2(x * side, y * side);
-    let stroke = Stroke::new((side / 16.0).max(1.0), color);
+    let width_px = (side * ppp / 16.0 + 0.2).floor().max(1.0);
+    let stroke = Stroke::new(width_px / ppp, color);
+    let odd = width_px % 2.0 == 1.0;
+    let on_line = |v: f32| if odd { ((v * ppp).floor() + 0.5) / ppp } else { snap(v) };
+    let pe = |x: f32, y: f32| {
+        let q = p(x, y);
+        Pos2::new(snap(q.x), snap(q.y))
+    };
+    let pl = |x: f32, y: f32| {
+        let q = p(x, y);
+        Pos2::new(on_line(q.x), on_line(q.y))
+    };
     let line = |pts: &[(f32, f32)]| {
-        painter.add(Shape::line(pts.iter().map(|&(x, y)| p(x, y)).collect(), stroke));
+        painter.add(Shape::line(pts.iter().map(|&(x, y)| pl(x, y)).collect(), stroke));
     };
     let solid = |pts: &[(f32, f32)]| {
         painter.add(Shape::convex_polygon(
-            pts.iter().map(|&(x, y)| p(x, y)).collect(),
+            pts.iter().map(|&(x, y)| pe(x, y)).collect(),
             color,
             Stroke::NONE,
         ));
     };
     let bar = |x0: f32, y0: f32, x1: f32, y1: f32| {
-        painter.rect_filled(Rect::from_min_max(p(x0, y0), p(x1, y1)), 1.0, color);
+        let (a, b) = (pe(x0, y0), pe(x1, y1));
+        // Never thinner than one pixel.
+        let b = Pos2::new(b.x.max(a.x + 1.0 / ppp), b.y.max(a.y + 1.0 / ppp));
+        painter.rect_filled(Rect::from_min_max(a, b), 0.0, color);
     };
     match icon {
         Icon::Play => solid(&[(0.30, 0.18), (0.30, 0.82), (0.82, 0.50)]),
@@ -125,7 +146,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
         }
         Icon::Devices => {
             painter.rect_stroke(
-                Rect::from_min_max(p(0.12, 0.22), p(0.88, 0.66)),
+                Rect::from_min_max(pe(0.12, 0.22), pe(0.88, 0.66)),
                 2.0,
                 stroke,
                 eframe::egui::StrokeKind::Inside,

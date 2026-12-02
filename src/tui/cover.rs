@@ -8,7 +8,7 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
 /// Decoded covers are kept at most this many pixels wide or high.
 const STORE_SIZE: u32 = 160;
 
-/// Decodes JPEG or PNG bytes into a small RGB image. `None` if the data is not an image.
+/// Decodes JPEG or PNG bytes into an RGB image. `None` if the data is not an image.
 pub fn decode(bytes: &[u8]) -> Option<RgbImage> {
     let img = image::load_from_memory(bytes).ok()?;
     Some(img.thumbnail(STORE_SIZE, STORE_SIZE).to_rgb8())

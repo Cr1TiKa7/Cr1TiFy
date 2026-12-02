@@ -148,10 +148,15 @@ pub fn dispatch(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, action: Act
 /// The releases of the last weeks of the (up to 50) followed artists. One request per
 /// artist, one after the other, in the background.
 /// The releases of an artist, three pages of ten at most.
-async fn load_artist_albums(client: &Client, id: &str) -> crate::error::Result<Vec<crate::models::Album>> {
+async fn load_artist_albums(client: &Client, id: &str, name: &str) -> crate::error::Result<Vec<crate::models::Album>> {
     let mut all = Vec::new();
     for page in 0..3 {
-        let items = client.artist_albums_page(id, 10, page * 10).await?.items;
+        let items = match client.artist_albums_page(id, 10, page * 10).await {
+            Ok(p) => p.items,
+            // The albums endpoint is limited hard for this app: a search finds the releases too.
+            Err(e) if page == 0 => return client.artist_albums_by_search(id, name).await.map_err(|_| e),
+            Err(_) => break,
+        };
         let full = items.len() == 10;
         all.extend(items);
         if !full {
@@ -162,15 +167,30 @@ async fn load_artist_albums(client: &Client, id: &str) -> crate::error::Result<V
 }
 
 async fn load_radar(client: &Client) -> Result<Vec<Album>> {
+    let today = crate::release_radar::today();
+    // Asked once a day: every artist costs a request and Spotify limits the app hard.
+    let cached = crate::release_radar::load_cache();
+    if let Some((day, albums)) = &cached
+        && *day == today
+    {
+        return Ok(crate::release_radar::recent(albums.clone(), today));
+    }
     let artists = client.followed_artists(PAGE, None).await?.items;
     let mut albums = Vec::new();
     for id in artists.into_iter().filter_map(|a| a.id) {
-        // One artist failing must not hide the others.
-        if let Ok(page) = client.artist_albums(&id, 10).await {
-            albums.extend(page.items);
+        match client.artist_albums(&id, 10).await {
+            Ok(page) => albums.extend(page.items),
+            // Limited: stop at once, more requests only make it last longer. Use the old radar.
+            Err(crate::error::Error::RateLimited(_)) => {
+                return Ok(crate::release_radar::recent(cached.map(|c| c.1).unwrap_or_default(), today));
+            }
+            // One artist failing must not hide the others.
+            Err(_) => {}
         }
     }
-    Ok(crate::release_radar::recent(albums, crate::release_radar::today()))
+    let found = crate::release_radar::recent(albums, today);
+    crate::release_radar::save_cache(today, &found);
+    Ok(found)
 }
 
 /// The top items of all three time ranges and the recently played tracks. Fails with a 403
@@ -282,7 +302,7 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
         }
         Action::LoadQueue => return Ok(Some(Msg::Queue(client.queue().await?))),
         Action::LoadArtist { id, name } => {
-            let (tracks, albums) = tokio::join!(client.artist_top_tracks(&id, &name), load_artist_albums(client, &id));
+            let (tracks, albums) = tokio::join!(client.artist_top_tracks(&id, &name), load_artist_albums(client, &id, &name));
             return Ok(Some(match (tracks, albums) {
                 (Err(e), Err(_)) => Msg::ArtistFailed { id, error: e.to_string() },
                 (tracks, albums) => Msg::ArtistLoaded {

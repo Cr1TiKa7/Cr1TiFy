@@ -1,7 +1,7 @@
 //! Lenient models for the parts of the Spotify Web API we use.
 //! Almost everything except names is optional so API changes do not break parsing.
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 fn skip_nulls<'de, D, T>(d: D) -> std::result::Result<Vec<T>, D::Error>
 where
@@ -42,7 +42,7 @@ pub struct User {
     pub uri: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Artist {
     #[serde(default)]
     pub id: Option<String>,
@@ -56,7 +56,7 @@ pub struct Artist {
     pub images: Vec<Image>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Album {
     #[serde(default)]
     pub id: Option<String>,
@@ -76,7 +76,7 @@ pub struct Album {
     pub images: Vec<Image>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Image {
     pub url: String,
     #[serde(default)]

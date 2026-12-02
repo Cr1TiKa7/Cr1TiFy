@@ -338,6 +338,31 @@ pub fn section_tabs(section: Section) -> &'static [(Tab, &'static str)] {
     }
 }
 
+/// Text that is a link while the pointer is on it: underlined and in `hover` color. Draws it
+/// left aligned at `pos` (the middle of the line), clipped to `clip`. Returns whether it was
+/// clicked and how wide the text is. With `link` false it is only text.
+#[allow(clippy::too_many_arguments)]
+fn link_text(ui: &egui::Ui, id: egui::Id, pos: egui::Pos2, text: &str, font: FontId, color: Color32, hover: Color32, clip: Rect, link: bool) -> (bool, f32) {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let width = galley.size().x;
+    let rect = Rect::from_min_size(pos2(pos.x, pos.y - galley.size().y / 2.0), galley.size());
+    let hit = rect.intersect(clip);
+    let painter = ui.painter().with_clip_rect(clip);
+    let mut shade = color;
+    let mut clicked = false;
+    if link && hit.width() > 1.0 && hit.height() > 1.0 {
+        let resp = ui.interact(hit, id, Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            shade = hover;
+            painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, hover));
+        }
+        clicked = resp.clicked();
+    }
+    painter.galley_with_override_text_color(rect.min, galley, shade);
+    (clicked, width)
+}
+
 /// One line of a track list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -347,6 +372,22 @@ pub struct Row {
     /// The duration.
     pub extra: String,
     pub uri: String,
+    /// The cover of the album, single or EP the song is on.
+    pub image: Option<String>,
+    /// Name and URI of each artist, for the clicks on the names.
+    pub artists: Vec<(String, String)>,
+    /// ID, name and URI of the album, for the click on the title.
+    pub album: Option<(String, String, String)>,
+}
+
+impl Row {
+    /// Whether the title, an artist or the album contains `needle` (lower case).
+    fn matches(&self, needle: &str) -> bool {
+        needle.is_empty()
+            || self.title.to_lowercase().contains(needle)
+            || self.detail.to_lowercase().contains(needle)
+            || self.album.as_ref().is_some_and(|(_, name, _)| name.to_lowercase().contains(needle))
+    }
 }
 
 fn track_row(t: &crate::models::Track) -> Row {
@@ -355,6 +396,9 @@ fn track_row(t: &crate::models::Track) -> Row {
         detail: t.artist_names(),
         extra: format_duration(t.duration_ms),
         uri: t.uri.clone(),
+        image: t.album.as_ref().and_then(|a| image_url(&a.images)),
+        artists: t.artists.iter().filter(|a| !a.uri.is_empty()).map(|a| (a.name.clone(), a.uri.clone())).collect(),
+        album: t.album.as_ref().and_then(|a| Some((a.id.clone()?, a.name.clone(), a.uri.clone()))),
     }
 }
 
@@ -563,6 +607,11 @@ struct GuiApp {
     playlist_retry: (Instant, u8),
     /// Covers of albums that were opened from somewhere else than the saved albums (by URI).
     album_covers: HashMap<String, String>,
+    /// The text in the filter field above a song list, and the list it belongs to.
+    list_filter: String,
+    /// The chips above the discography of an artist.
+    disco: artist_view::Disco,
+    list_filter_key: String,
     /// The logout was asked for in the settings and waits for the second click.
     confirm_logout: bool,
     /// The logout was confirmed: the next frame deletes the login and closes the window.
@@ -695,6 +744,9 @@ impl GuiApp {
             pinned: eq_dir.as_deref().map(pins::load_pins).unwrap_or_default(),
             playlist_retry: (Instant::now(), 0),
             album_covers: HashMap::new(),
+            list_filter: String::new(),
+            disco: artist_view::Disco::default(),
+            list_filter_key: String::new(),
             confirm_logout: false,
             logout_requested: false,
             relaunch: false,
@@ -885,7 +937,8 @@ impl GuiApp {
         match (&self.app.cover, &self.texture) {
             (Some(c), Some((url, _))) if c.url == *url => {}
             (Some(c), _) => {
-                let tex = ctx.load_texture("cover", color_image(&c.image), egui::TextureOptions::LINEAR);
+                // Mipmaps keep the small cover in the player bar crisp when it is made from 640 pixels.
+                let tex = ctx.load_texture("cover", color_image(&c.image), egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)));
                 let blur = ctx.load_texture("cover blur", cover_colors::blur_image(&c.image), egui::TextureOptions::LINEAR);
                 let palette = cover_colors::palette(&c.image);
                 self.texture = Some((c.url.clone(), tex));
@@ -1491,14 +1544,9 @@ impl GuiApp {
         }
     }
 
-    /// The header of an opened playlist or album.
-    fn draw_detail_header(&mut self, ui: &mut egui::Ui) {
-        let Some(view) = self.app.detail_view().cloned() else { return };
-        let th = self.theme.clone();
-        let title_st = th.style(&["title"], false);
-        let muted = th.color(&["muted"], Color32::GRAY);
-        let kind = if view.tab == Tab::Albums { "ALBUM" } else { "PLAYLIST" };
-        let image = match view.tab {
+    /// The cover of an opened playlist or album.
+    fn detail_image(&self, view: &crate::tui::app::DetailView) -> Option<String> {
+        match view.tab {
             Tab::Albums => self
                 .app
                 .albums
@@ -1507,7 +1555,17 @@ impl GuiApp {
                 .and_then(|a| image_url(&a.images))
                 .or_else(|| self.album_covers.get(&view.uri).cloned()),
             _ => self.app.playlists.iter().find(|p| p.uri == view.uri).and_then(|p| image_url(&p.images)),
-        };
+        }
+    }
+
+    /// The header of an opened playlist or album.
+    fn draw_detail_header(&mut self, ui: &mut egui::Ui) {
+        let Some(view) = self.app.detail_view().cloned() else { return };
+        let th = self.theme.clone();
+        let title_st = th.style(&["title"], false);
+        let muted = th.color(&["muted"], Color32::GRAY);
+        let kind = if view.tab == Tab::Albums { "ALBUM" } else { "PLAYLIST" };
+        let image = self.detail_image(&view);
         let mut actions = Vec::new();
         let mut find_duplicates = false;
         ui.horizontal_top(|ui| {
@@ -1554,10 +1612,38 @@ impl GuiApp {
 
     // ---- track lists ----
 
+    /// The filter field above a list: it narrows the loaded songs down by title, artist or album.
+    fn draw_list_filter(&mut self, ui: &mut egui::Ui, total: usize, shown: usize, more: bool) {
+        let muted = self.theme.color(&["muted"], Color32::GRAY);
+        ui.horizontal(|ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.list_filter)
+                    .id_salt("list filter")
+                    .hint_text("Filter this list")
+                    .desired_width(260.0),
+            );
+            if ui.ctx().input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+                resp.request_focus();
+            }
+            if resp.has_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.list_filter.clear();
+                resp.surrender_focus();
+            }
+            if !self.list_filter.is_empty() {
+                if ui.button("Clear").clicked() {
+                    self.list_filter.clear();
+                }
+                let text = if more { format!("{shown} of {total} loaded, loading the rest...") } else { format!("{shown} of {total}") };
+                ui.label(rich(text, 12.0, muted));
+            }
+        });
+        ui.add_space(6.0);
+    }
+
     fn draw_tracks(&mut self, ui: &mut egui::Ui) {
         let th = self.theme.clone();
-        let rows = rows(&self.app);
-        if rows.is_empty() {
+        let all = rows(&self.app);
+        if all.is_empty() {
             ui.label(rich("Nothing here yet", 14.0, th.color(&["muted"], Color32::GRAY)));
             return;
         }
@@ -1566,22 +1652,60 @@ impl GuiApp {
         let muted = th.color(&["muted"], Color32::GRAY);
         let selected = self.app.selection();
         let playing_uri = self.app.current_track().map(|t| t.uri.clone());
+        let liked_tab = self.app.detail_view().is_none() && self.app.tab == Tab::Liked;
         let mut actions = Vec::new();
+
+        // Playlists, albums and Liked Songs can be searched. A new list starts with no filter.
+        let can_filter = self.app.detail_view().is_some() || liked_tab;
+        let key = format!("{:?}|{}", self.app.tab, self.app.detail_view().map_or("", |v| v.uri.as_str()));
+        if self.list_filter_key != key {
+            self.list_filter_key = key;
+            self.list_filter.clear();
+        }
+        let needle = if can_filter { self.list_filter.trim().to_lowercase() } else { String::new() };
+        let shown: Vec<usize> = (0..all.len()).filter(|&i| all[i].matches(&needle)).collect();
+        if can_filter {
+            // Searching in a list that is only partly loaded needs the rest of it.
+            let more = !needle.is_empty() && {
+                let load = self.app.load_more_near(all.len());
+                let more = !load.is_empty() || self.app.is_loading_more();
+                actions.extend(load);
+                more
+            };
+            self.draw_list_filter(ui, all.len(), shown.len(), more);
+        }
+        // Songs of an album carry no cover of their own: they all show the cover of the album.
+        let fallback = self.app.detail_view().filter(|v| v.tab == Tab::Albums).cloned().and_then(|v| self.detail_image(&v));
+
+        let cover_size = (row_h - 8.0).clamp(24.0, 40.0);
+        let title_dx = 48.0 + cover_size + 12.0;
+        let right_reserve = 80.0 + if liked_tab { 40.0 } else { 0.0 };
 
         // Column titles.
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
         let hp = ui.painter();
         hp.text(pos2(head.left() + 16.0, head.center().y), Align2::LEFT_CENTER, "#", FontId::proportional(12.0), muted);
-        hp.text(pos2(head.left() + 56.0, head.center().y), Align2::LEFT_CENTER, "TITLE", FontId::proportional(12.0), muted);
+        hp.text(pos2(head.left() + title_dx, head.center().y), Align2::LEFT_CENTER, "TITLE", FontId::proportional(12.0), muted);
         hp.text(pos2(head.right() - 16.0, head.center().y), Align2::RIGHT_CENTER, "TIME", FontId::proportional(12.0), muted);
         hp.hline(head.x_range(), head.bottom(), Stroke::new(1.0, muted.gamma_multiply(0.3)));
         ui.add_space(4.0);
 
+        if shown.is_empty() {
+            ui.label(rich("No song matches", 14.0, muted));
+            self.run(actions);
+            return;
+        }
+
+        let mut open_artist: Option<(String, String)> = None;
+        let mut open_album: Option<(String, String, String, Option<String>)> = None;
         ui.spacing_mut().item_spacing.y = TRACK_ROW_GAP;
-        let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
-            for i in range.clone() {
-                let row = &rows[i];
+        let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, shown.len(), |ui, range| {
+            for k in range.clone() {
+                let i = shown[k];
+                let row = &all[i];
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                // The names are links on top of the row, so the row itself is not "hovered" over them.
+                let hover = ui.rect_contains_pointer(rect);
                 let is_playing = playing_uri.as_deref() == Some(row.uri.as_str());
                 let mut classes = vec!["row"];
                 if i == selected {
@@ -1590,39 +1714,85 @@ impl GuiApp {
                 if is_playing {
                     classes.push("playing");
                 }
-                let st = th.style(&classes, resp.hovered());
+                let st = th.style(&classes, hover);
                 let color = st.color.unwrap_or(Color32::WHITE);
                 if let Some(bg) = st.background {
                     paint_fill(ui.painter(), rect, st.radius.unwrap_or(4.0), bg, None);
                 }
-                let painter = ui.painter();
                 let mid = rect.center().y;
-                if resp.hovered() {
-                    icons::paint(painter, Rect::from_center_size(pos2(rect.left() + 26.0, mid), vec2(16.0, 16.0)), Icon::Play, color, true);
-                } else if is_playing {
-                    icons::paint(painter, Rect::from_center_size(pos2(rect.left() + 26.0, mid), vec2(16.0, 16.0)), Icon::Volume, color, true);
-                } else {
-                    painter.text(pos2(rect.left() + 26.0, mid), Align2::CENTER_CENTER, format!("{}", i + 1), FontId::proportional(13.0), muted);
+                {
+                    let painter = ui.painter();
+                    if hover {
+                        icons::paint(painter, Rect::from_center_size(pos2(rect.left() + 26.0, mid), vec2(16.0, 16.0)), Icon::Play, color, true);
+                    } else if is_playing {
+                        icons::paint(painter, Rect::from_center_size(pos2(rect.left() + 26.0, mid), vec2(16.0, 16.0)), Icon::Volume, color, true);
+                    } else {
+                        painter.text(pos2(rect.left() + 26.0, mid), Align2::CENTER_CENTER, format!("{}", i + 1), FontId::proportional(13.0), muted);
+                    }
                 }
-                let text_w = rect.width() - 56.0 - 80.0;
-                let title_clip = Rect::from_min_size(pos2(rect.left() + 56.0, rect.top()), vec2(text_w * 0.55, rect.height()));
-                painter.with_clip_rect(title_clip).text(
-                    pos2(rect.left() + 56.0, mid),
-                    Align2::LEFT_CENTER,
+
+                // The cover of the album, single or EP.
+                let cover = Rect::from_min_size(pos2(rect.left() + 48.0, mid - cover_size / 2.0), vec2(cover_size, cover_size));
+                let image = row.image.clone().or_else(|| fallback.clone());
+                match image.as_deref().and_then(|u| self.thumb(u)) {
+                    Some(tex) => {
+                        egui::Image::new(&tex).corner_radius(corner(3.0, cover)).fit_to_exact_size(cover.size()).paint_at(ui, cover);
+                    }
+                    None => {
+                        ui.painter().rect_filled(cover, 3.0, Color32::from_white_alpha(14));
+                    }
+                }
+
+                // The title opens the album, each artist opens the artist.
+                let title_x = rect.left() + title_dx;
+                let text_w = rect.width() - title_dx - right_reserve;
+                let title_clip = Rect::from_min_size(pos2(title_x, rect.top()), vec2(text_w * 0.55, rect.height()));
+                let size = st.font_size.unwrap_or(14.0);
+                let (clicked, _) = link_text(
+                    ui,
+                    ui.scope_id().with(("row title", i)),
+                    pos2(title_x, mid),
                     &row.title,
-                    FontId::proportional(st.font_size.unwrap_or(14.0) + 1.0),
+                    FontId::proportional(size + 1.0),
                     color,
+                    color,
+                    title_clip,
+                    row.album.is_some(),
                 );
-                let artist_x = rect.left() + 56.0 + text_w * 0.58;
+                if clicked && let Some((id, name, uri)) = row.album.clone() {
+                    open_album = Some((id, name, uri, image.clone()));
+                }
+                let artist_x = title_x + text_w * 0.58;
                 let artist_clip = Rect::from_min_size(pos2(artist_x, rect.top()), vec2(text_w * 0.40, rect.height()));
-                painter.with_clip_rect(artist_clip).text(
-                    pos2(artist_x, mid),
-                    Align2::LEFT_CENTER,
-                    &row.detail,
-                    FontId::proportional(st.font_size.unwrap_or(14.0)),
-                    muted,
-                );
-                painter.text(pos2(rect.right() - 16.0, mid), Align2::RIGHT_CENTER, &row.extra, FontId::proportional(13.0), muted);
+                let mut x = artist_x;
+                if row.artists.is_empty() {
+                    ui.painter().with_clip_rect(artist_clip).text(pos2(x, mid), Align2::LEFT_CENTER, &row.detail, FontId::proportional(size), muted);
+                }
+                for (n, (name, uri)) in row.artists.iter().enumerate() {
+                    if n > 0 {
+                        let (_, w) = link_text(ui, egui::Id::NULL, pos2(x, mid), ", ", FontId::proportional(size), muted, muted, artist_clip, false);
+                        x += w;
+                    }
+                    let (clicked, w) =
+                        link_text(ui, ui.scope_id().with(("row artist", i, n)), pos2(x, mid), name, FontId::proportional(size), muted, color, artist_clip, true);
+                    x += w;
+                    if clicked {
+                        open_artist = Some((uri.clone(), name.clone()));
+                    }
+                }
+                ui.painter().text(pos2(rect.right() - 16.0, mid), Align2::RIGHT_CENTER, &row.extra, FontId::proportional(13.0), muted);
+
+                // In Liked Songs the heart takes the song out again.
+                if liked_tab {
+                    let heart = Rect::from_center_size(pos2(rect.right() - 76.0, mid), vec2(26.0, 26.0));
+                    let hr = ui.interact(heart, ui.scope_id().with(("row heart", i)), Sense::click()).on_hover_text("Remove from Liked Songs");
+                    let tint = if hr.hovered() { color } else { th.color(&["accent"], Color32::GREEN) };
+                    icons::paint(ui.painter(), heart.shrink(4.0), Icon::Heart, tint, true);
+                    if hr.clicked() {
+                        actions.extend(self.app.select(i));
+                        actions.extend(self.app.unlike_selected());
+                    }
+                }
 
                 // The play icon that shows on hover plays with one click, like in Spotify.
                 let on_icon = resp.interact_pointer_pos().is_some_and(|p| p.x < rect.left() + TRACK_PLAY_ZONE);
@@ -1655,8 +1825,14 @@ impl GuiApp {
             range.end
         });
         // Scrolling to the end of what is loaded pulls in the next page.
-        actions.extend(self.app.load_more_near(out.inner.saturating_sub(1)));
+        let last = shown.get(out.inner.saturating_sub(1)).copied().unwrap_or(0);
+        actions.extend(self.app.load_more_near(last));
         self.run(actions);
+        if let Some((uri, name)) = open_artist {
+            self.open_artist_by_uri(&uri, &name, None);
+        } else if let Some((id, name, uri, image)) = open_album {
+            self.open_album_by_uri(id, name, uri, image);
+        }
     }
 
     // ---- cards ----
@@ -2507,6 +2683,24 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_finds_title_artist_and_album_in_any_case() {
+        let row = Row {
+            title: "Give It All".into(),
+            detail: "Rise Against, Someone".into(),
+            extra: "2:50".into(),
+            uri: "spotify:track:g".into(),
+            image: None,
+            artists: Vec::new(),
+            album: Some(("a".into(), "Siren Song".into(), "spotify:album:a".into())),
+        };
+        assert!(row.matches(""));
+        assert!(row.matches("give it"));
+        assert!(row.matches("rise against"));
+        assert!(row.matches("siren"));
+        assert!(!row.matches("zzz"));
+    }
+
+    #[test]
     fn track_rows_describe_the_lists() {
         let mut app = App::new();
         assert!(rows(&app).is_empty());
@@ -2514,7 +2708,15 @@ mod tests {
         app.apply(Msg::Liked { tracks: vec![track("x")], total: 1, offset: 1, append: false });
         assert_eq!(
             rows(&app),
-            vec![Row { title: "x".into(), detail: String::new(), extra: "3:20".into(), uri: "spotify:track:x".into() }]
+            vec![Row {
+                title: "x".into(),
+                detail: String::new(),
+                extra: "3:20".into(),
+                uri: "spotify:track:x".into(),
+                image: None,
+                artists: Vec::new(),
+                album: None,
+            }]
         );
         app.tab = Tab::Queue;
         app.apply(Msg::Queue(Queue { currently_playing: None, queue: vec![track("q1"), track("q2")] }));
