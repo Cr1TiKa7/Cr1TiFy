@@ -13,6 +13,8 @@ pub(super) enum Cmd {
     Queue,
     Stats,
     Releases,
+    /// Pauses after this many minutes, 0 turns the timer off.
+    Sleep(u32),
     Lyrics,
     NowPlaying,
     NowFullscreen,
@@ -106,6 +108,17 @@ impl GuiApp {
         add(Cmd::Queue, "Show or hide the Queue");
         add(Cmd::Stats, "Open Stats and history");
         add(Cmd::Releases, "Open New releases of followed artists");
+        match self.sleep_at {
+            Some(at) => {
+                let left = at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60);
+                add(Cmd::Sleep(0), &format!("Sleep timer: turn off ({left} min left)"));
+            }
+            None => {
+                for minutes in [15, 30, 60] {
+                    add(Cmd::Sleep(minutes), &format!("Sleep timer: pause in {minutes} minutes"));
+                }
+            }
+        }
         add(Cmd::Lyrics, "Show Lyrics");
         add(Cmd::NowPlaying, "Show Now Playing");
         add(Cmd::NowFullscreen, "Now Playing in fullscreen");
@@ -137,7 +150,7 @@ impl GuiApp {
         out
     }
 
-    fn run_command(&mut self, cmd: Cmd) {
+    pub(super) fn run_command(&mut self, cmd: Cmd) {
         let mut actions = Vec::new();
         match cmd {
             Cmd::Home => {
@@ -155,6 +168,14 @@ impl GuiApp {
             Cmd::Queue => self.toggle_queue(),
             Cmd::Stats => self.open_stats(),
             Cmd::Releases => self.open_releases(),
+            Cmd::Sleep(0) => {
+                self.sleep_at = None;
+                self.app.apply(Msg::Notice("Sleep timer is off".into()));
+            }
+            Cmd::Sleep(minutes) => {
+                self.sleep_at = Some(Instant::now() + Duration::from_secs(u64::from(minutes) * 60));
+                self.app.apply(Msg::Notice(format!("Pausing in {minutes} minutes")));
+            }
             Cmd::Lyrics => {
                 if !self.show_lyrics {
                     self.close_overlays();

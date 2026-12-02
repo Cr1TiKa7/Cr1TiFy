@@ -19,6 +19,7 @@ mod home_view;
 mod icons;
 mod login_view;
 mod lyrics_view;
+mod media_keys;
 mod now_view;
 mod output_view;
 mod palette_view;
@@ -606,6 +607,10 @@ struct GuiApp {
     /// When the empty playlist list was asked for again, and how often (the first request can
     /// fail while the window starts with many at once).
     playlist_retry: (Instant, u8),
+    /// When the sleep timer pauses the music.
+    sleep_at: Option<Instant>,
+    /// Whether the listener for the media keys of the keyboard runs.
+    media_keys_started: bool,
     /// The volume before the speaker icon muted the sound, to come back to.
     volume_before_mute: Option<u8>,
     /// Covers of albums that were opened from somewhere else than the saved albums (by URI).
@@ -764,6 +769,8 @@ impl GuiApp {
             mix_source_asked: false,
             mix_name: (String::new(), String::new()),
             volume_before_mute: None,
+            media_keys_started: false,
+            sleep_at: None,
             disco: artist_view::Disco::default(),
             list_filter_key: String::new(),
             confirm_logout: false,
@@ -917,8 +924,31 @@ impl GuiApp {
 
     /// Takes in the answers that arrived and polls the playback now and then.
     fn pump(&mut self, ctx: &egui::Context) {
+        // The sleep timer: pause when its time is up, and wake the window for it.
+        if let Some(at) = self.sleep_at {
+            let now = Instant::now();
+            if now >= at {
+                self.sleep_at = None;
+                self.run(vec![Action::Pause]);
+                self.app.apply(Msg::Notice("Sleep timer: paused".into()));
+            } else {
+                ctx.request_repaint_after(at - now);
+            }
+        }
+        if !self.media_keys_started && !cfg!(test) {
+            self.media_keys_started = true;
+            media_keys::listen(self.tx.clone(), ctx.clone());
+        }
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Msg::Media(key) => {
+                    let actions = match key {
+                        tui::app::MediaKey::PlayPause => self.app.toggle_play(),
+                        tui::app::MediaKey::Next => vec![Action::Next],
+                        tui::app::MediaKey::Previous => vec![Action::Previous],
+                    };
+                    self.run(actions);
+                }
                 Msg::Thumb { url, image } => {
                     self.thumbs_in_flight = self.thumbs_in_flight.saturating_sub(1);
                     let thumb = match image {
@@ -2353,7 +2383,7 @@ impl GuiApp {
         );
         ui.scope_builder(UiBuilder::new().max_rect(top).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
             if let Some(vol) = self.app.volume()
-                && let Some(v) = self.slider(ui, vol as f64, 100.0, span.min(top.width()))
+                && let Some(v) = self.volume_slider(ui, vol, span.min(top.width()))
             {
                 actions.extend(self.app.set_volume_to(v as u8));
             }
@@ -2401,7 +2431,7 @@ impl GuiApp {
         ui.scope_builder(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(vol) = self.app.volume() {
-                if let Some(v) = self.slider(ui, vol as f64, 100.0, 110.0) {
+                if let Some(v) = self.volume_slider(ui, vol, 110.0) {
                     actions.extend(self.app.set_volume_to(v as u8));
                 }
                 self.mute_button(ui, &mut actions);
@@ -2430,7 +2460,26 @@ impl GuiApp {
     /// A thin slider drawn from the theme. Returns the new value when the user lets go
     /// of it or clicks on it.
     fn slider(&self, ui: &mut egui::Ui, value: f64, max: f64, width: f32) -> Option<f64> {
+        self.slider_with_wheel(ui, value, max, width, None)
+    }
+
+    /// The volume slider: the mouse wheel over it changes the volume by 5.
+    fn volume_slider(&self, ui: &mut egui::Ui, volume: u32, width: f32) -> Option<f64> {
+        self.slider_with_wheel(ui, volume as f64, 100.0, width, Some(VOLUME_WHEEL_STEP))
+    }
+
+    /// A slider that answers with its new value when it is clicked or let go. With `wheel`
+    /// the wheel moves it by that much per notch while the pointer is over it.
+    fn slider_with_wheel(&self, ui: &mut egui::Ui, value: f64, max: f64, width: f32, wheel: Option<f64>) -> Option<f64> {
         let (rect, resp) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click_and_drag());
+        if let Some(step) = wheel
+            && resp.hovered()
+        {
+            let notch: f32 = ui.input(|i| i.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None }).sum());
+            if notch != 0.0 {
+                return Some((value + step * f64::from(notch.signum())).clamp(0.0, max));
+            }
+        }
         let mut shown = value.clamp(0.0, max);
         let interacting = resp.dragged() || resp.drag_stopped() || resp.clicked();
         if interacting && let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
@@ -2621,6 +2670,8 @@ fn shortcut_actions(app: &mut App, pressed: &dyn Fn(egui::Key, bool) -> bool) ->
 const TRACK_PLAY_ZONE: f32 = 52.0;
 
 /// Icon buttons in the player bar: 20px glyph, 4px unpainted margin on each side, 6px gap.
+/// How much one notch of the mouse wheel over the volume slider changes the volume.
+const VOLUME_WHEEL_STEP: f64 = 5.0;
 const ICON_MARGIN: f32 = 4.0;
 const ICON_CELL: f32 = 20.0 + 2.0 * ICON_MARGIN;
 const ICON_GAP: f32 = 6.0;
@@ -2919,6 +2970,55 @@ mod tests {
         let up = shortcut_actions(&mut app, &only(egui::Key::ArrowUp, true));
         assert_eq!(up.len(), 1);
         assert_eq!(app.volume(), Some((before + 5).min(100)));
+    }
+
+    #[tokio::test]
+    async fn the_wheel_over_the_volume_slider_changes_the_volume_by_five() {
+        let ctx = egui::Context::default();
+        let gui = gui();
+        let at = pos2(60.0, 20.0);
+        // Returns what the slider answered in a frame with these events.
+        let mut frame_with = |events: Vec<egui::Event>| -> Option<f64> {
+            let mut answer = None;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 100.0))), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                answer = gui.volume_slider(ui, 40, 110.0);
+            });
+            output.textures_delta.clear();
+            answer
+        };
+        let wheel = |y: f32| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, y), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE };
+        // The pointer has to be over the slider first, then the wheel moves it.
+        assert_eq!(frame_with(vec![egui::Event::PointerMoved(at)]), None);
+        assert_eq!(frame_with(vec![wheel(1.0)]), Some(45.0));
+        assert_eq!(frame_with(vec![wheel(-1.0)]), Some(35.0));
+        // Away from the slider the wheel does nothing.
+        assert_eq!(frame_with(vec![egui::Event::PointerMoved(pos2(280.0, 90.0))]), None);
+        assert_eq!(frame_with(vec![wheel(1.0)]), None);
+    }
+
+    #[tokio::test]
+    async fn the_sleep_timer_pauses_when_its_time_is_up() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        gui.app.apply(Msg::Playback(Some(playing_state())));
+        let titles = |gui: &GuiApp| gui.palette_entries().into_iter().map(|e| e.title).collect::<Vec<_>>();
+        assert!(titles(&gui).iter().any(|t| t == "Sleep timer: pause in 30 minutes"));
+        gui.run_command(palette_view::Cmd::Sleep(30));
+        assert!(gui.sleep_at.is_some());
+        assert!(titles(&gui).iter().any(|t| t.starts_with("Sleep timer: turn off")));
+        assert!(!titles(&gui).iter().any(|t| t.starts_with("Sleep timer: pause in")));
+        // Not yet: nothing happens.
+        gui.pump(&ctx);
+        assert!(gui.sleep_at.is_some());
+        gui.sleep_at = Some(Instant::now());
+        gui.pump(&ctx);
+        assert!(gui.sleep_at.is_none());
+        assert!(gui.app.status.as_ref().is_some_and(|s| s.text.contains("Sleep timer")));
+        // Turning it off.
+        gui.run_command(palette_view::Cmd::Sleep(15));
+        gui.run_command(palette_view::Cmd::Sleep(0));
+        assert!(gui.sleep_at.is_none());
     }
 
     #[tokio::test]

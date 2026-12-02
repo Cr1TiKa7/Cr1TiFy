@@ -77,6 +77,14 @@ fn fresh(at: Instant) -> bool {
     at.elapsed() < HOLD
 }
 
+/// The keys of the keyboard that control a player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKey {
+    PlayPause,
+    Next,
+    Previous,
+}
+
 /// Something the runner has to do against the API.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -177,6 +185,8 @@ pub enum Msg {
     Stats(std::sync::Arc<Stats>),
     /// The start of the user's playlists, the base of the mixes.
     MixSource(std::sync::Arc<Vec<crate::mixes::SourcePlaylist>>),
+    /// A media key of the keyboard was pressed.
+    Media(MediaKey),
     /// The statistics need a permission the login does not have yet.
     StatsDenied,
     StatsFailed(String),
@@ -1130,6 +1140,8 @@ impl App {
             }
             Msg::Stats(stats) => self.stats = StatsState::Ready(stats),
             Msg::MixSource(list) => self.mix_source = Some(list),
+            // The window turns the media keys into actions itself.
+            Msg::Media(_) => {}
             Msg::ArtistLoaded { id, tracks, albums } => {
                 if let Some(view) = self.artist.as_mut().filter(|v| v.id == id) {
                     view.tracks = tracks;
