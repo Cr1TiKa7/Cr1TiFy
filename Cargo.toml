@@ -1,6 +1,6 @@
 [package]
 name = "cr1tify"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A small Spotify Web API client with a CLI and a terminal UI"
 readme = "README.md"
