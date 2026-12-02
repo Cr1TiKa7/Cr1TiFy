@@ -8,6 +8,7 @@
 //! the same [`Action`]s are executed against the API in background tasks, and the answers
 //! come back as [`Msg`]. This module draws that state and turns clicks into calls on [`App`].
 
+mod audio_name;
 mod eq_view;
 mod icons;
 mod lyrics_view;
@@ -497,7 +498,10 @@ impl GuiApp {
         let Ok(url) = rx.try_recv() else { return };
         self.player_url = None;
         match build_player_view(frame, &url) {
-            Ok(view) => self.player_view = Some(view),
+            Ok(view) => {
+                self.player_view = Some(view);
+                audio_name::keep_named("Cr1TiFy");
+            }
             Err(e) => {
                 let _ = self.tx.send(Msg::Error(format!("Built-in player: {e}")));
             }
