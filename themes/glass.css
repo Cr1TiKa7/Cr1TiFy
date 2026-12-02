@@ -1,0 +1,68 @@
+/*
+  Cr1TiFy theme: glass
+  Frosted panels over the blurred cover of the playing song. The accent color and the lyrics
+  background follow the cover as well. Without a cover the window is plain dark.
+  Copy this file to <config dir>/cr1tify/themes/ to make your own.
+*/
+
+:root {
+  --backdrop: cover;
+  --cover-colors: on;
+  --accent: #8ab4ff;
+  --text: #ffffff;
+  --muted: rgba(255, 255, 255, 0.66);
+  --hover: rgba(255, 255, 255, 0.14);
+  --selected: rgba(255, 255, 255, 0.22);
+}
+
+.body        { background: #0c0c12; color: var(--text); font-size: 14px; }
+.accent      { color: var(--accent); }
+.muted       { color: var(--muted); }
+
+.sidebar     { background: rgba(255, 255, 255, 0.07); color: var(--muted); width: 232px; }
+.sidebar-item        { color: var(--muted); font-size: 15px; border-radius: 10px; }
+.sidebar-item:hover  { color: var(--text); background: rgba(255, 255, 255, 0.10); }
+.sidebar-item.active { color: var(--text); background: rgba(255, 255, 255, 0.18); }
+.sidebar-heading     { color: rgba(255, 255, 255, 0.55); font-size: 11px; }
+.sidebar-caption     { color: rgba(255, 255, 255, 0.5); font-size: 10px; }
+
+.content     { background: rgba(0, 0, 0, 0.0); padding: 28px; }
+.tab         { color: var(--muted); font-size: 16px; }
+.tab:hover   { color: var(--text); }
+.tab.active  { color: var(--text); border-color: var(--text); }
+.title       { color: var(--text); font-size: 30px; }
+.subtitle    { color: var(--muted); font-size: 15px; }
+
+.card        { background: rgba(255, 255, 255, 0.08); color: var(--text); width: 172px; border-radius: 14px; padding: 14px; font-size: 14px; }
+.card:hover  { background: rgba(255, 255, 255, 0.16); }
+.card-image  { border-radius: 10px; }
+.card-image.round { border-radius: 50%; }
+.card-play   { background: var(--accent); color: var(--on-accent, #000000); }
+
+.row           { color: var(--text); border-radius: 10px; height: 46px; font-size: 14px; }
+.row:hover     { background: rgba(255, 255, 255, 0.12); }
+.row.selected  { background: rgba(255, 255, 255, 0.20); }
+.row.playing   { color: var(--accent-ink, var(--accent)); }
+
+.player      { background: rgba(0, 0, 0, 0.38); color: var(--text); height: 80px; }
+.icon        { color: rgba(255, 255, 255, 0.72); }
+.icon:hover  { color: var(--text); }
+.icon.active { color: var(--accent-ink, var(--accent)); }
+
+.button           { background: rgba(255, 255, 255, 0.14); color: var(--text); border-radius: 16px; }
+.button:hover     { background: rgba(255, 255, 255, 0.26); }
+.button-primary   { background: #ffffff; color: #000000; border-radius: 50%; }
+.button-primary:hover { background: #f0f0f0; }
+
+.slider       { background: rgba(255, 255, 255, 0.22); }
+.slider-fill  { background: var(--text); }
+.slider-fill:hover { background: var(--accent); }
+.slider-knob  { background: var(--text); }
+
+.input       { background: rgba(255, 255, 255, 0.12); color: var(--text); border-radius: 22px; }
+.popup       { background: rgba(28, 28, 36, 0.96); color: var(--text); border-radius: 14px; }
+.lyrics      { color: #ffffff; }
+.lyrics-dim  { color: rgba(255, 255, 255, 0.45); }
+.toast       { background: rgba(28, 28, 36, 0.92); border-color: rgba(255, 255, 255, 0.18); }
+.status      { color: var(--accent); }
+.status.error { color: #ff8a8a; }

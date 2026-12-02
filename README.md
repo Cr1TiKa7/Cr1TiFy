@@ -46,6 +46,7 @@ cr1tify playlist-add|playlist-remove <playlist> <track...>
 cr1tify playlist-move <playlist> <from> <to>   positions start at 1
 cr1tify playlist-edit <playlist> [--name X] [--description X] [--public true|false]
 cr1tify playlist-delete <playlist>  removes it from your library
+cr1tify playlist-duplicates <playlist> [--remove]   songs that are in it twice (and take out the extra copies)
 cr1tify volume 40                   0 to 100
 cr1tify seek 1:30                   seconds, m:ss or h:mm:ss
 cr1tify shuffle on|off
@@ -122,6 +123,26 @@ The window starts its own Spotify Connect device named "Cr1TiFy" and plays the a
 
 Settings (the gear) has an equalizer for the built-in player: ten bands from 32 Hz to 16 kHz and a preamp, each plus or minus 12 dB. Pick a preset (Flat, Bass Boost, Treble Boost, Vocal, Rock, Pop, Electronic, Hip-Hop, Acoustic, Classical, Loudness, Late Night), move the sliders, then "Save as" to keep your own preset. A preset of your own can be changed ("Save changes") and deleted; the built-in ones stay as they are. The equalizer is off until you tick it, and what you dialed in is kept for the next start (`eq.json` and `eq-presets.json` in `%APPDATA%\cr1tify`). It works through Web Audio filters in the player page (with a limiter against clipping), so it only affects the audio of the built-in player, not other Spotify devices.
 
+Under the equalizer there are two more switches for the built-in player. "Loudness balance" (Off, Light, Normal, Strong) puts a compressor in front of the output that evens out quiet and loud passages, and "Limiter" keeps peaks from clipping (it is always on while the equalizer is on). Both are saved with the equalizer settings.
+
+### Now Playing and colors from the cover
+
+A click on the small cover in the player bar opens the Now Playing page: the big cover with title, artist and album, and the synced lyrics next to it when there are some (the same lookup and scrolling as the lyrics page). The page takes its colors from the cover. "Fullscreen" (or `F11`) fills the whole screen and hides the title bar, the sidebar and the queue; `Esc` or "Close" brings them back.
+
+Settings has "Colors from the cover": the accent color and the background gradients of the pages and the lyrics follow the cover of the playing song (off by default, `gui-cover-colors.txt` in `%APPDATA%\cr1tify`). A theme can ask for it itself with `--cover-colors: on;`, and `--backdrop: cover;` paints the blurred cover behind the whole window. The built-in `glass` theme uses both: frosted, see-through panels over the cover.
+
+### Artist page
+
+Clicking an artist (a card, a suggestion in the search, a row in the top artists) opens the artist page: round picture, genres, a play button, the five most popular songs and the discography (albums, singles, compilations) as cards that open or play the release. The popular songs come from the top tracks of the artist, or from a search when Spotify does not give that list to your app.
+
+### Listening history
+
+The window keeps its own history of what it played (`history.jsonl` in `%APPDATA%\cr1tify`, never uploaded). A song counts after half its length or 30 seconds, whichever is shorter. Stats has a History page with the last 7 or 30 days or everything: time listened, songs, the days of the last two weeks, the hour of the day you listen most and your most played songs and artists. Spotify's own numbers on the Overview page only look at 4 weeks to all time, this history is exact and starts on the day you update.
+
+### Duplicates in a playlist
+
+"Find duplicates" in the header of a playlist reads it and lists the songs it has more than once. Exact copies (same track) can be removed with one click, the first copy of each stays where it is. Spotify's API removes a track by its URI, which takes out every copy, so the window removes them and puts one back at the right place. The same song from different releases (the single, the album, a remaster) is only listed, which one to keep is up to you. The same works from the command line with `playlist-duplicates`.
+
 ### Lyrics
 
 The microphone button in the player bar (and "Lyrics" in the sidebar of the Spotube themes) opens the lyrics page, like in the Spotify app: big lines on a colored background, the line that is sung now is bright and stays near the middle, the others are dimmed. Click a line to jump to it, scroll with the mouse wheel to look around (it follows the song again after a few seconds), `Esc` closes the page. Spotify's own lyrics come from a private API, so the lyrics are fetched from [LRCLIB](https://lrclib.net), a free open database without an account. It is asked for the title, artist, album and length of the song, and only when you open the page. Songs it does not know show "No lyrics found".
@@ -163,7 +184,7 @@ git push origin v0.1.0
 
 ### Themes (CSS)
 
-The look comes from a CSS file. Six come with the program (`themes/*.css`): `spotify-dark` (default, neutral gray), `spotify` (black and green like the Spotify client), `daylight`, `synthwave`, and the two Spotube style themes `spotube-dark` and `spotube-light` (flat, with a pill navigation, rows of cards on the home page and the slider above the controls). A theme picks that layout with `--layout: spotube;` in `:root`. Pick one in Settings (saved for the next start) or with `--theme NAME`. Your own theme is a `.css` file in `%APPDATA%\cr1tify\themes` (the Settings popup shows the folder), or any file passed as `--theme path\to\file.css`. A file with the name of a built-in theme replaces it. A theme file is reloaded as soon as you save it, so you can edit while the window runs. Problems in a theme (unknown property, bad color) are printed to the console and skipped.
+The look comes from a CSS file. Seven come with the program (`themes/*.css`): `spotify-dark` (default, neutral gray), `spotify` (black and green like the Spotify client), `glass` (frosted panels over the blurred cover), `daylight`, `synthwave`, and the two Spotube style themes `spotube-dark` and `spotube-light` (flat, with a pill navigation, rows of cards on the home page and the slider above the controls). A theme picks that layout with `--layout: spotube;` in `:root`. Pick one in Settings (saved for the next start) or with `--theme NAME`. Your own theme is a `.css` file in `%APPDATA%\cr1tify\themes` (the Settings popup shows the folder), or any file passed as `--theme path\to\file.css`. A file with the name of a built-in theme replaces it. A theme file is reloaded as soon as you save it, so you can edit while the window runs. Problems in a theme (unknown property, bad color) are printed to the console and skipped.
 
 ```css
 :root { --accent: #1ed760; }                       /* custom properties, var(--accent) */

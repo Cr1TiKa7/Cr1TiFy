@@ -25,13 +25,14 @@ use std::{
 use eframe::egui::Color32;
 
 /// The themes that come with the program.
-pub const BUILTIN: [(&str, &str); 6] = [
+pub const BUILTIN: [(&str, &str); 7] = [
     ("spotify-dark", include_str!("../../themes/spotify-dark.css")),
     ("daylight", include_str!("../../themes/daylight.css")),
     ("synthwave", include_str!("../../themes/synthwave.css")),
     ("spotube-dark", include_str!("../../themes/spotube-dark.css")),
     ("spotube-light", include_str!("../../themes/spotube-light.css")),
     ("spotify", include_str!("../../themes/spotify.css")),
+    ("glass", include_str!("../../themes/glass.css")),
 ];
 
 /// How the window is laid out. A theme picks it with `--layout: spotube;` in `:root`.
@@ -100,6 +101,10 @@ pub struct Theme {
     pub name: String,
     rules: Vec<Rule>,
     pub layout: Layout,
+    /// `--backdrop: cover;` paints the blurred cover behind the whole window.
+    pub backdrop: bool,
+    /// `--cover-colors: on;` takes the accent and the page backgrounds from the cover.
+    pub cover_colors: bool,
     pub warnings: Vec<String>,
 }
 
@@ -148,6 +153,8 @@ impl Theme {
                 Layout::Spotify
             }
         };
+        let flag = |name: &str, on: &str| vars.get(name).is_some_and(|v| v.trim().eq_ignore_ascii_case(on));
+        let (backdrop, cover_colors) = (flag("--backdrop", "cover"), flag("--cover-colors", "on"));
         let mut rules = Vec::new();
         for (selectors, decls) in &blocks {
             let mut style = Style::default();
@@ -176,7 +183,7 @@ impl Theme {
         }
         // Stable sort: more classes means more specific, equal ones keep source order.
         rules.sort_by_key(|r| (r.classes.len(), r.hover));
-        Theme { name: name.to_owned(), rules, layout, warnings }
+        Theme { name: name.to_owned(), rules, layout, backdrop, cover_colors, warnings }
     }
 
     /// The style of an element that has all of `classes`. `hover` adds the `:hover` rules.
@@ -609,6 +616,17 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_can_ask_for_the_cover() {
+        let plain = Theme::parse("a", ".x { color: #fff; }");
+        assert!(!plain.backdrop && !plain.cover_colors);
+        let t = Theme::parse("a", ":root { --backdrop: cover; --cover-colors: on; }");
+        assert!(t.backdrop && t.cover_colors);
+        let glass = Theme::parse("glass", BUILTIN[6].1);
+        assert!(glass.backdrop && glass.cover_colors);
+        assert!(!Theme::parse("spotify", BUILTIN[5].1).backdrop);
+    }
+
+    #[test]
     fn user_files_are_listed_and_replace_built_ins_of_the_same_name() {
         let dir = std::env::temp_dir().join(format!("cr1tify-themes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -617,11 +635,11 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), "x").unwrap();
         let list = available(Some(&dir));
         let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["spotify-dark", "daylight", "synthwave", "spotube-dark", "spotube-light", "spotify", "mine"]);
+        assert_eq!(names, ["spotify-dark", "daylight", "synthwave", "spotube-dark", "spotube-light", "spotify", "glass", "mine"]);
         assert!(list[1].path.is_some() && list[0].path.is_none());
-        assert_eq!(list[6].load().style(&["a"], false).color, Some(c(0x12, 0x34, 0x56)));
+        assert_eq!(list[7].load().style(&["a"], false).color, Some(c(0x12, 0x34, 0x56)));
         assert_eq!(list[1].load().style(&["a"], false).color, Some(c(0x65, 0x43, 0x21)));
-        assert!(list[6].modified().is_some() && list[0].modified().is_none());
+        assert!(list[7].modified().is_some() && list[0].modified().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(available(Some(&dir)).len(), BUILTIN.len());
     }

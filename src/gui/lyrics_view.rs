@@ -55,7 +55,7 @@ impl GuiApp {
     }
 
     /// Starts the lookup for the playing song if there is none yet. Returns the song's key.
-    fn ensure_lyrics(&mut self) -> Option<String> {
+    pub(super) fn ensure_lyrics(&mut self) -> Option<String> {
         let track = self.app.current_track()?.clone();
         let key = key_of(&track);
         if self.lyrics_key.as_deref() != Some(key.as_str()) {
@@ -88,7 +88,7 @@ impl GuiApp {
             .background
             .or_else(|| th.style(&["content"], false).background)
             .unwrap_or(Fill::Solid(Color32::from_rgb(40, 40, 40)));
-        paint_fill(ui.painter(), rect, 0.0, background, None);
+        paint_fill(ui.painter(), rect, 0.0, self.tinted(background), None);
         let bright = st.color.unwrap_or(Color32::WHITE);
         let dim = th.color(&["lyrics-dim"], bright.gamma_multiply(0.45));
         let say = |ui: &egui::Ui, text: &str| {
@@ -111,7 +111,7 @@ impl GuiApp {
         }
     }
 
-    fn draw_lyric_lines(&mut self, ui: &mut egui::Ui, rect: Rect, lyrics: &Lyrics, bright: Color32, dim: Color32) {
+    pub(super) fn draw_lyric_lines(&mut self, ui: &mut egui::Ui, rect: Rect, lyrics: &Lyrics, bright: Color32, dim: Color32) {
         let width = (rect.width() - 112.0).clamp(200.0, 820.0);
         let left = rect.left() + 56.0;
         let view_h = rect.height();

@@ -90,6 +90,11 @@ impl GuiApp {
         self.show_lyrics = false;
         self.show_stats = false;
         self.show_artist = false;
+        self.show_now = false;
+        if self.now_fullscreen {
+            self.now_fullscreen = false;
+            self.fullscreen_request = Some(false);
+        }
     }
 
     /// Opens the statistics page and loads the data if it is not there yet.

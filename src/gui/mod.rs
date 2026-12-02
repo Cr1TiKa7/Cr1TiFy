@@ -10,6 +10,7 @@
 
 mod artist_view;
 mod audio_name;
+mod cover_colors;
 mod dedup_view;
 mod eq_view;
 mod home_layout;
@@ -17,6 +18,7 @@ mod history_view;
 mod home_view;
 mod icons;
 mod lyrics_view;
+mod now_view;
 mod output_view;
 mod queue_view;
 mod search_view;
@@ -191,6 +193,23 @@ fn save_accent(accent: Option<Color32>) {
         None => "theme".into(),
     };
     let _ = std::fs::write(path, text);
+}
+
+fn cover_colors_file() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("cr1tify").join("gui-cover-colors.txt"))
+}
+
+/// Whether the colors follow the cover. Off until it is switched on in Settings.
+fn cover_colors_setting() -> bool {
+    cover_colors_file().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|t| t.trim() == "on")
+}
+
+fn save_cover_colors(on: bool) {
+    let Some(path) = cover_colors_file() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, if on { "on" } else { "off" });
 }
 
 /// Uses Segoe UI where it exists (the look of the desktop client), the egui fonts otherwise.
@@ -466,6 +485,16 @@ struct GuiApp {
     show_stats: bool,
     /// An artist page is open instead of the normal content.
     show_artist: bool,
+    /// The Now Playing page, and whether it fills the whole screen without the side bars.
+    show_now: bool,
+    now_fullscreen: bool,
+    /// A change of the fullscreen state of the window that still has to be sent.
+    fullscreen_request: Option<bool>,
+    /// Colors of the playing cover: the cover's URL and what was taken from it.
+    cover_palette: Option<(String, cover_colors::Palette)>,
+    cover_blur: Option<egui::TextureHandle>,
+    /// The setting "Colors from the cover" (a theme can ask for it as well).
+    cover_colors_on: bool,
     /// The queue panel at the right edge is open. It and the lyrics exclude each other.
     show_queue: bool,
     queue_refresh_at: Option<Instant>,
@@ -565,6 +594,12 @@ impl GuiApp {
             show_lyrics: false,
             show_stats: false,
             show_artist: false,
+            show_now: false,
+            now_fullscreen: false,
+            fullscreen_request: None,
+            cover_palette: None,
+            cover_blur: None,
+            cover_colors_on: !cfg!(test) && cover_colors_setting(),
             show_queue: false,
             queue_refresh_at: None,
             queue_polled: Instant::now(),
@@ -735,10 +770,42 @@ impl GuiApp {
             (Some(c), Some((url, _))) if c.url == *url => {}
             (Some(c), _) => {
                 let tex = ctx.load_texture("cover", color_image(&c.image), egui::TextureOptions::LINEAR);
+                let blur = ctx.load_texture("cover blur", cover_colors::blur_image(&c.image), egui::TextureOptions::LINEAR);
+                let palette = cover_colors::palette(&c.image);
                 self.texture = Some((c.url.clone(), tex));
+                self.cover_blur = Some(blur);
+                let accent_before = self.effective_accent();
+                self.cover_palette = Some((c.url.clone(), palette));
+                if self.effective_accent() != accent_before {
+                    self.set_theme(self.source);
+                }
             }
             (None, _) => self.texture = None,
         }
+    }
+
+    /// Whether the colors of the page follow the cover: the setting or a theme that asks for it.
+    fn cover_colors_active(&self) -> bool {
+        self.cover_colors_on || self.theme.cover_colors
+    }
+
+    /// The colors of the playing cover, when the page is meant to follow them.
+    fn cover_palette(&self) -> Option<cover_colors::Palette> {
+        self.cover_colors_active().then(|| self.cover_palette.as_ref().map(|(_, p)| *p)).flatten()
+    }
+
+    /// The accent that replaces the one of the theme: the cover's, or the one picked in Settings.
+    fn effective_accent(&self) -> Option<Color32> {
+        self.cover_palette().map(|p| p.accent).or(self.accent)
+    }
+
+    /// `fill` with its top color replaced by the tint of the cover, if the page follows the cover.
+    fn tinted(&self, fill: Fill) -> Fill {
+        let (Some(p), Fill::Gradient(_, bottom) | Fill::Solid(bottom)) = (self.cover_palette(), fill) else { return fill };
+        if bottom.a() == 0 {
+            return fill;
+        }
+        Fill::Gradient(p.tint, bottom)
     }
 
     /// The texture for a card image. Starts the download the first time it is asked for.
@@ -760,7 +827,7 @@ impl GuiApp {
 
     fn set_theme(&mut self, index: usize) {
         let Some(source) = self.sources.get(index).cloned() else { return };
-        let theme = source.load_with_accent(self.accent);
+        let theme = source.load_with_accent(self.effective_accent());
         for w in &theme.warnings {
             eprintln!("theme {}: {w}", theme.name);
         }
@@ -847,14 +914,22 @@ impl GuiApp {
             self.theme_dirty = false;
         }
 
+        if let Some(full) = self.fullscreen_request.take() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(full));
+        }
+        self.paint_backdrop(ui);
+
         let th = self.theme.clone();
+        let chrome = !(self.show_now && self.now_fullscreen);
         let player_h = th.style(&["player"], false).height.unwrap_or(96.0);
         let side_w = th.style(&["sidebar"], false).width.unwrap_or(232.0);
-        egui::Panel::top("titlebar")
-            .exact_size(titlebar::BAR_HEIGHT)
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.draw_titlebar(ui));
-        if self.update_bar_visible() {
+        if chrome {
+            egui::Panel::top("titlebar")
+                .exact_size(titlebar::BAR_HEIGHT)
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| self.draw_titlebar(ui));
+        }
+        if chrome && self.update_bar_visible() {
             egui::Panel::top("update bar")
                 .exact_size(36.0)
                 .frame(egui::Frame::NONE)
@@ -864,11 +939,13 @@ impl GuiApp {
             .exact_size(player_h)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.draw_player(ui));
-        egui::Panel::left("sidebar")
-            .exact_size(side_w)
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.draw_sidebar(ui));
-        if self.show_queue {
+        if chrome {
+            egui::Panel::left("sidebar")
+                .exact_size(side_w)
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| self.draw_sidebar(ui));
+        }
+        if chrome && self.show_queue {
             self.refresh_queue_when_due(&ctx);
             egui::Panel::right("queue panel")
                 .exact_size(queue_view::PANEL_WIDTH)
@@ -1152,7 +1229,12 @@ impl GuiApp {
         let st = th.style(&["content"], false);
         let rect = ui.max_rect();
         if let Some(bg) = st.background {
-            paint_fill(ui.painter(), rect, 0.0, bg, Some(CONTENT_FADE));
+            paint_fill(ui.painter(), rect, 0.0, self.tinted(bg), Some(CONTENT_FADE));
+        }
+        if self.show_now {
+            self.draw_now(ui, rect);
+            self.draw_toast(ui, rect);
+            return;
         }
         if self.show_lyrics {
             self.draw_lyrics(ui, rect);
@@ -1711,6 +1793,15 @@ impl GuiApp {
                 ui.painter().rect_filled(cover, 4.0, Color32::from_white_alpha(18));
             }
         }
+        if self.app.current_track().is_some() {
+            let resp = ui.interact(cover, ui.scope_id().with("player cover"), Sense::click()).on_hover_text("Now Playing");
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                self.toggle_now(false);
+            }
+        }
         let (name, artist) = match self.app.current_track() {
             Some(t) => (t.name.clone(), t.artist_names()),
             None => ("Nothing is playing".into(), String::new()),
@@ -2019,6 +2110,14 @@ impl GuiApp {
                         accent_choice = Some(None);
                     }
                 });
+                ui.add_space(4.0);
+                let mut follow = self.cover_colors_on;
+                let hint = "The accent color and the page backgrounds take the color of the cover of the playing song";
+                if ui.checkbox(&mut follow, "Colors from the cover").on_hover_text(hint).changed() {
+                    self.cover_colors_on = follow;
+                    save_cover_colors(follow);
+                    self.set_theme(self.source);
+                }
                 ui.add_space(8.0);
                 self.draw_output_settings(ui);
                 ui.add_space(8.0);
@@ -2349,7 +2448,7 @@ mod tests {
         std::fs::write(&path, ".a { color: #fff; }").unwrap();
         let i = pick_source(&mut sources, path.to_str().unwrap()).unwrap();
         assert_eq!(sources[i].path.as_deref(), Some(path.as_path()));
-        assert_eq!(sources.len(), 7);
+        assert_eq!(sources.len(), theme::BUILTIN.len() + 1);
         std::fs::remove_file(path).unwrap();
     }
 
