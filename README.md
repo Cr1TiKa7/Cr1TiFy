@@ -151,6 +151,10 @@ The microphone button in the player bar (and "Lyrics" in the sidebar of the Spot
 
 Settings has an accent color: a few colors, any color through the picker, or "Theme color" for the one the theme brings. It is dodger blue by default and replaces the accent of every theme (`gui-accent.txt` in `%APPDATA%\cr1tify`). Themes can use `--accent-hover`, `--accent-soft` (see-through, for backgrounds), `--accent-ink` (colored text) and `--on-accent` (readable text on the accent) next to `--accent`; they only get values when an accent is chosen, so give them a fallback: `color: var(--on-accent, #ffffff)`.
 
+### Command palette
+
+`Ctrl+Shift+P` opens a box in which you type a few letters and press Enter: go to a page (Home, Library, Liked Songs, Queue, Stats, Lyrics, Now Playing), search, open Settings, play or pause, next, previous, shuffle, repeat, volume, like the song, switch the theme (one entry per theme), turn the cover colors on or off, find duplicates in the open playlist, check for updates, and the commands of plugins. The letters only have to appear in that order ("tglsh" finds "Toggle shuffle"). Arrow keys and Enter choose, `Esc` closes.
+
 ### Search
 
 The search field sits in the title bar and is always there, like in Spotify (`Ctrl+K` jumps into it). While you type, a list drops down with artists, songs, albums and playlists that fit; click one to open it (a song plays, an artist or playlist starts, an album opens), use the arrow keys and Enter, or press Enter on the text to see all song results on the results page. `Esc` closes the list.

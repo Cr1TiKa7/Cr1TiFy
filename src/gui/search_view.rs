@@ -22,6 +22,8 @@ pub(super) struct SearchBox {
     dropdown: Option<Rect>,
     /// The suggestion chosen with the arrow keys (0 is the plain search).
     selected: Option<usize>,
+    /// Set by the command palette to put the cursor into the field.
+    pub(super) focus: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +132,7 @@ impl GuiApp {
         let id = ui.scope_id().with("search field");
         let mut actions = Vec::new();
 
-        let wants_focus = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
+        let wants_focus = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) | std::mem::take(&mut self.search.focus);
         let had_focus = ctx.memory(|m| m.has_focus(id));
         let text = self.app.search_input.trim().to_owned();
         let suggested = self.app.suggestions.as_ref().map(|(_, r)| r);

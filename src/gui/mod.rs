@@ -20,6 +20,8 @@ mod icons;
 mod lyrics_view;
 mod now_view;
 mod output_view;
+mod palette_view;
+mod plugin_view;
 mod queue_view;
 mod search_view;
 mod stats_view;
@@ -53,6 +55,7 @@ use crate::release_radar;
 use icons::Icon;
 use update_view::{UpdateMsg, UpdateState};
 use dedup_view::{Dedup, DedupAnswer};
+use palette_view::Palette;
 use lyrics_view::{LyricsAnswer, LyricsState};
 use home_layout::HomeLayout;
 use search_view::SearchBox;
@@ -485,6 +488,8 @@ struct GuiApp {
     show_stats: bool,
     /// An artist page is open instead of the normal content.
     show_artist: bool,
+    /// The command palette while it is open.
+    palette: Option<Palette>,
     /// The Now Playing page, and whether it fills the whole screen without the side bars.
     show_now: bool,
     now_fullscreen: bool,
@@ -594,6 +599,7 @@ impl GuiApp {
             show_lyrics: false,
             show_stats: false,
             show_artist: false,
+            palette: None,
             show_now: false,
             now_fullscreen: false,
             fullscreen_request: None,
@@ -914,6 +920,12 @@ impl GuiApp {
             self.theme_dirty = false;
         }
 
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::P)) {
+            self.toggle_palette();
+        }
+        if self.show_now && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.set_now_fullscreen(!self.now_fullscreen);
+        }
         if let Some(full) = self.fullscreen_request.take() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(full));
         }
@@ -958,6 +970,7 @@ impl GuiApp {
         self.draw_settings(&ctx);
         self.draw_picker(&ctx);
         self.draw_dedup(&ctx);
+        self.draw_palette(&ctx);
         self.handle_resize_edges(&ctx);
 
         if (self.overlay_open()) && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
