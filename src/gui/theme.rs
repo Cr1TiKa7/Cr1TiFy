@@ -25,12 +25,13 @@ use std::{
 use eframe::egui::Color32;
 
 /// The themes that come with the program.
-pub const BUILTIN: [(&str, &str); 5] = [
+pub const BUILTIN: [(&str, &str); 6] = [
     ("spotify-dark", include_str!("../../themes/spotify-dark.css")),
     ("daylight", include_str!("../../themes/daylight.css")),
     ("synthwave", include_str!("../../themes/synthwave.css")),
     ("spotube-dark", include_str!("../../themes/spotube-dark.css")),
     ("spotube-light", include_str!("../../themes/spotube-light.css")),
+    ("spotify", include_str!("../../themes/spotify.css")),
 ];
 
 /// How the window is laid out. A theme picks it with `--layout: spotube;` in `:root`.
@@ -616,11 +617,11 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), "x").unwrap();
         let list = available(Some(&dir));
         let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["spotify-dark", "daylight", "synthwave", "spotube-dark", "spotube-light", "mine"]);
+        assert_eq!(names, ["spotify-dark", "daylight", "synthwave", "spotube-dark", "spotube-light", "spotify", "mine"]);
         assert!(list[1].path.is_some() && list[0].path.is_none());
-        assert_eq!(list[5].load().style(&["a"], false).color, Some(c(0x12, 0x34, 0x56)));
+        assert_eq!(list[6].load().style(&["a"], false).color, Some(c(0x12, 0x34, 0x56)));
         assert_eq!(list[1].load().style(&["a"], false).color, Some(c(0x65, 0x43, 0x21)));
-        assert!(list[5].modified().is_some() && list[0].modified().is_none());
+        assert!(list[6].modified().is_some() && list[0].modified().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(available(Some(&dir)).len(), BUILTIN.len());
     }

@@ -1,0 +1,67 @@
+/*
+  Cr1TiFy theme: spotify
+  The look of the Spotify desktop client: black frame and sidebar, near black content with a
+  soft lift at the top, #181818 cards, green accent, white round play button.
+  Copy this file to <config dir>/cr1tify/themes/ to make your own.
+*/
+
+:root {
+  --accent: #1ed760;
+  --accent-hover: #3be477;
+  --text: #ffffff;
+  --muted: #b3b3b3;
+  --hover: rgba(255, 255, 255, 0.10);
+  --selected: rgba(255, 255, 255, 0.16);
+}
+
+.body        { background: #000000; color: var(--text); font-size: 14px; }
+.accent      { color: var(--accent); }
+.muted       { color: var(--muted); }
+
+.sidebar     { background: #000000; color: var(--muted); width: 232px; }
+.sidebar-item        { color: var(--muted); font-size: 15px; }
+.sidebar-item:hover  { color: var(--text); background: transparent; }
+.sidebar-item.active { color: var(--text); background: rgba(255, 255, 255, 0.10); }
+.sidebar-heading     { color: #a7a7a7; font-size: 11px; }
+.sidebar-caption     { color: #a7a7a7; font-size: 10px; }
+
+.content     { background: linear-gradient(to bottom, #2a2a2a, #121212); padding: 28px; }
+.tab         { color: var(--muted); font-size: 16px; }
+.tab:hover   { color: var(--text); }
+.tab.active  { color: var(--text); border-color: var(--text); }
+.title       { color: var(--text); font-size: 30px; }
+.subtitle    { color: var(--muted); font-size: 15px; }
+
+.card        { background: #181818; color: var(--text); width: 172px; border-radius: 8px; padding: 14px; font-size: 14px; }
+.card:hover  { background: #282828; }
+.card-image  { border-radius: 6px; }
+.card-image.round { border-radius: 50%; }
+.card-play   { background: var(--accent); color: #000000; }
+
+.row           { color: var(--text); border-radius: 4px; height: 44px; font-size: 14px; }
+.row:hover     { background: rgba(255, 255, 255, 0.10); }
+.row.selected  { background: rgba(255, 255, 255, 0.16); }
+.row.playing   { color: var(--accent); }
+
+.player      { background: #000000; color: var(--text); height: 76px; }
+.icon        { color: #b3b3b3; }
+.icon:hover  { color: var(--text); }
+.icon.active { color: var(--accent); }
+
+.button           { background: rgba(255, 255, 255, 0.10); color: var(--text); border-radius: 16px; }
+.button:hover     { background: rgba(255, 255, 255, 0.20); }
+.button-primary   { background: #ffffff; color: #000000; border-radius: 50%; }
+.button-primary:hover { background: #f0f0f0; }
+
+.slider       { background: #4d4d4d; }
+.slider-fill  { background: var(--text); }
+.slider-fill:hover { background: var(--accent); }
+.slider-knob  { background: var(--text); }
+
+.input       { background: #242424; color: var(--text); border-radius: 22px; }
+.popup       { background: #282828; color: var(--text); border-radius: 8px; }
+.lyrics      { background: linear-gradient(to bottom, #8a4d2b, #121212); color: #ffffff; }
+.lyrics-dim  { color: rgba(255, 255, 255, 0.45); }
+.toast       { background: #282828; border-color: rgba(255, 255, 255, 0.14); }
+.status      { color: var(--accent); }
+.status.error { color: #ff6b6b; }

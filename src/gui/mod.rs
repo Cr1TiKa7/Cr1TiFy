@@ -2299,7 +2299,7 @@ mod tests {
         std::fs::write(&path, ".a { color: #fff; }").unwrap();
         let i = pick_source(&mut sources, path.to_str().unwrap()).unwrap();
         assert_eq!(sources[i].path.as_deref(), Some(path.as_path()));
-        assert_eq!(sources.len(), 6);
+        assert_eq!(sources.len(), 7);
         std::fs::remove_file(path).unwrap();
     }
 
