@@ -92,7 +92,7 @@ cargo run --features gui --bin cr1tify-gui
 cargo run --features gui --bin cr1tify-gui -- --theme synthwave
 ```
 
-For daily use build the release version once. It has the app icon, no console window (a startup error such as a missing login shows in a message box) and starts faster:
+For daily use build the release version once. It has the app icon, no console window (a startup error shows in a message box) and starts faster:
 
 ```powershell
 cargo build --release --features gui
@@ -106,6 +106,12 @@ A native window built with egui, laid out like the Spotify desktop client: a sea
 The window has its own title bar (minimize, maximize, close, drag to move, double-click to maximize, resize at the edges) instead of the system frame.
 
 The sidebar is split into the menu, the playlists (with their number, a scroll bar that stays visible and a line above) and settings with your name. The arrow at the top left goes back: out of an opened playlist or album, out of the lyrics, otherwise to the page you came from. It is dimmed when there is nowhere to go.
+
+### Log in and log out
+
+The first start of the window shows a login screen. Paste the Client ID of your Spotify app (see Setup above; it is remembered in `client-id.txt` next to the session, and it is not a secret), press "Log in with Spotify", allow the access in the browser, and the window goes on with that account. Everything in it (library, playback, search, stats) belongs to the account you logged in with. `cr1tify login` on the command line still works and the window picks that login up. A build made with `CR1TIFY_CLIENT_ID` set carries the ID and does not ask for it.
+
+Settings has an Account section with "Log out..." (also in the command palette). After a second click it deletes the saved login, closes the window and starts it again with the login screen; the Client ID stays, so the next login is one click. Every account has its own listening history (`history-<id>.jsonl`); an existing `history.jsonl` goes to the first account that logs in. If Spotify cannot be reached for 4 seconds at start, the history falls back to the old shared file.
 
 ### Home: new releases and the Friday reminder
 
@@ -141,7 +147,7 @@ Clicking an artist (a card, a suggestion in the search, a row in the top artists
 
 ### Listening history
 
-The window keeps its own history of what it played (`history.jsonl` in `%APPDATA%\cr1tify`, never uploaded). A song counts after half its length or 30 seconds, whichever is shorter. Stats has a History page with the last 7 or 30 days or everything: time listened, songs, the days of the last two weeks, the hour of the day you listen most and your most played songs and artists. Spotify's own numbers on the Overview page only look at 4 weeks to all time, this history is exact and starts on the day you update.
+The window keeps its own history of what it played (`history-<account id>.jsonl` in `%APPDATA%\cr1tify`, one file per account, never uploaded). A song counts after half its length or 30 seconds, whichever is shorter. Stats has a History page with the last 7 or 30 days or everything: time listened, songs, the days of the last two weeks, the hour of the day you listen most and your most played songs and artists. Spotify's own numbers on the Overview page only look at 4 weeks to all time, this history is exact and starts on the day you update.
 
 ### Duplicates in a playlist
 

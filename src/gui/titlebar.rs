@@ -53,10 +53,10 @@ impl GuiApp {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
             } else {
                 ctx.data_mut(|d| d.insert_temp(key, now));
-                self.begin_move(&ctx);
+                Self::begin_move(&ctx);
             }
         }
-        self.continue_move(&ctx);
+        Self::continue_move(&ctx);
         let icon = self.brand_texture(&ctx);
         let icon_rect = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(16.0, 16.0));
         egui::Image::new(&icon).fit_to_exact_size(icon_rect.size()).paint_at(ui, icon_rect);
@@ -70,6 +70,12 @@ impl GuiApp {
 
         self.draw_search_box(ui, rect);
 
+        Self::draw_window_buttons(ui, &ctx, rect, text);
+    }
+
+    /// Minimize, maximize and close at the right end of the bar `rect`.
+    pub(super) fn draw_window_buttons(ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect, text: Color32) {
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         for (i, button) in [Button::Minimize, Button::Maximize, Button::Close].into_iter().enumerate() {
             let x = rect.right() - (3 - i) as f32 * BUTTON_WIDTH;
             let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(BUTTON_WIDTH, rect.height()));
@@ -97,7 +103,7 @@ impl GuiApp {
     /// window opened). So on Windows the window is moved by hand: the mouse position on the
     /// screen at the start and the window position are kept, and every frame the window goes
     /// to its start position plus how far the mouse has moved.
-    fn begin_move(&self, ctx: &egui::Context) {
+    pub(super) fn begin_move(ctx: &egui::Context) {
         let outer = ctx.input(|i| i.viewport().outer_rect);
         match (cursor_on_screen(), outer) {
             (Some(cursor), Some(outer)) => {
@@ -107,7 +113,7 @@ impl GuiApp {
         }
     }
 
-    fn continue_move(&self, ctx: &egui::Context) {
+    pub(super) fn continue_move(ctx: &egui::Context) {
         let key = egui::Id::NULL.with(MOVE_KEY);
         let Some((start, outer)) = ctx.data(|d| d.get_temp::<(egui::Pos2, egui::Pos2)>(key)) else { return };
         if !ctx.input(|i| i.pointer.primary_down()) {
@@ -122,7 +128,7 @@ impl GuiApp {
 
     /// Lets the window be resized from its edges and corners, which the missing system
     /// frame does not do.
-    pub(super) fn handle_resize_edges(&self, ctx: &egui::Context) {
+    pub(super) fn handle_resize_edges(ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
             return;
         }

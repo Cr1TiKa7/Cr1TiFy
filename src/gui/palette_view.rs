@@ -33,6 +33,8 @@ pub(super) enum Cmd {
     ImportTheme,
     /// Imports the theme at this address right away.
     ImportThemeFrom(String),
+    /// Opens the settings at the account section, ready to confirm the logout.
+    LogOut,
     /// A command of the plugin with this name.
     Plugin { plugin: String, command: String },
 }
@@ -118,6 +120,7 @@ impl GuiApp {
         add(Cmd::CoverColors, if self.cover_colors_on { "Colors from the cover: turn off" } else { "Colors from the cover: turn on" });
         add(Cmd::CheckUpdates, "Check for updates");
         add(Cmd::ImportTheme, "Import a theme from a link...");
+        add(Cmd::LogOut, "Log out");
         if let Some(view) = self.app.detail_view()
             && view.tab != Tab::Albums
         {
@@ -200,6 +203,12 @@ impl GuiApp {
             Cmd::CheckUpdates => self.start_update_check(true),
             Cmd::ImportTheme => self.open_theme_import(),
             Cmd::ImportThemeFrom(url) => self.start_theme_import(&url),
+            Cmd::LogOut => {
+                if !self.show_settings {
+                    self.toggle_settings();
+                }
+                self.confirm_logout = true;
+            }
             Cmd::Plugin { plugin, command } => self.run_plugin_command(&plugin, &command),
         }
         self.run(actions);

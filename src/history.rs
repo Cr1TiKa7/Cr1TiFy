@@ -95,12 +95,45 @@ impl Tracker {
     }
 }
 
+/// The account the history belongs to, once it is known.
+static USER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The history file of an account: letters, digits, `_`, `-` and `.` of its id, the rest `_`.
+fn user_file(dir: &std::path::Path, user_id: &str) -> PathBuf {
+    let clean: String = user_id.chars().map(|c| if c.is_ascii_alphanumeric() || "_-.".contains(c) { c } else { '_' }).collect();
+    dir.join(format!("history-{clean}.jsonl"))
+}
+
+/// Every account has its own history. The file from before accounts were told apart belongs to
+/// the first account that logs in: it is renamed, unless some account has a file already.
+fn claim_legacy_file(dir: &std::path::Path, user_id: &str) {
+    let (legacy, mine) = (dir.join("history.jsonl"), user_file(dir, user_id));
+    let others = std::fs::read_dir(dir)
+        .map(|d| d.filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("history-")))
+        .unwrap_or(false);
+    if legacy.is_file() && !mine.exists() && !others {
+        let _ = std::fs::rename(legacy, mine);
+    }
+}
+
+/// Tells the history whose plays it keeps. Call once, before anything is read or written.
+pub fn set_user(user_id: &str) {
+    if let Some(dir) = dirs::config_dir().map(|d| d.join("cr1tify")) {
+        claim_legacy_file(&dir, user_id);
+    }
+    let _ = USER.set(user_id.to_owned());
+}
+
 fn file() -> Option<PathBuf> {
     // For tests and demos.
     if let Some(path) = std::env::var_os("CR1TIFY_HISTORY_FILE") {
         return Some(PathBuf::from(path));
     }
-    Some(dirs::config_dir()?.join("cr1tify").join("history.jsonl"))
+    let dir = dirs::config_dir()?.join("cr1tify");
+    Some(match USER.get() {
+        Some(id) => user_file(&dir, id),
+        None => dir.join("history.jsonl"),
+    })
 }
 
 /// Adds one play to the history file.
@@ -267,6 +300,30 @@ pub fn format_listening(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_account_has_its_own_file_and_the_old_one_goes_to_the_first() {
+        let dir = std::env::temp_dir().join(format!("cr1tify-history-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(user_file(&dir, "pa/s cal"), dir.join("history-pa_s_cal.jsonl"));
+
+        std::fs::write(dir.join("history.jsonl"), "old
+").unwrap();
+        claim_legacy_file(&dir, "pascal");
+        assert!(!dir.join("history.jsonl").exists());
+        assert_eq!(std::fs::read_to_string(user_file(&dir, "pascal")).unwrap(), "old
+");
+
+        // A second account gets nothing of it, and a file that shows up later is not taken.
+        claim_legacy_file(&dir, "other");
+        assert!(!user_file(&dir, "other").exists());
+        std::fs::write(dir.join("history.jsonl"), "newer
+").unwrap();
+        claim_legacy_file(&dir, "third");
+        assert!(dir.join("history.jsonl").exists() && !user_file(&dir, "third").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn track(uri: &str, artists: &[&str], duration_ms: u64) -> Track {
         let artists: Vec<_> = artists.iter().map(|a| serde_json::json!({ "name": a })).collect();

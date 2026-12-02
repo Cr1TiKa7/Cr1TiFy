@@ -88,6 +88,11 @@ impl Client {
         Ok(Self::new(session, Some(store)))
     }
 
+    /// Where the session of this client is saved, if it is saved at all.
+    pub fn store(&self) -> Option<&SessionStore> {
+        self.store.as_ref()
+    }
+
     /// Overrides the API and token endpoints, useful for tests.
     pub fn with_base_urls(mut self, api_base: impl Into<String>, token_url: impl Into<String>) -> Self {
         self.api_base = api_base.into();

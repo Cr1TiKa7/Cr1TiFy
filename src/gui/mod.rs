@@ -17,6 +17,7 @@ mod home_layout;
 mod history_view;
 mod home_view;
 mod icons;
+mod login_view;
 mod lyrics_view;
 mod now_view;
 mod output_view;
@@ -90,8 +91,9 @@ const CARD_GAP: f32 = 12.0;
 /// entered on this thread, because the API calls are spawned on it. `theme` is the name
 /// of a theme or the path of a `.css` file; without it the last choice is used.
 /// `built_in_player` starts the audio player (see [`crate::webplayer`]) so the app works
-/// without the official Spotify app.
-pub fn run(client: Client, theme: Option<&str>, built_in_player: bool) -> Result<()> {
+/// without the official Spotify app. Without a `client` (nobody is logged in) the window starts
+/// with the login screen and goes on as soon as the login is done.
+pub fn run(client: Option<Client>, theme: Option<&str>, built_in_player: bool) -> Result<()> {
     let mut sources = theme::available(theme::user_dir().as_deref());
     let wanted = theme.map(str::to_owned).or_else(read_saved_theme);
     let index = wanted
@@ -109,16 +111,82 @@ pub fn run(client: Client, theme: Option<&str>, built_in_player: bool) -> Result
             .with_min_inner_size([760.0, 480.0]),
         ..Default::default()
     };
-    let client = Arc::new(client);
     eframe::run_native(
         "Cr1TiFy",
         options,
         Box::new(move |cc| {
             install_fonts(&cc.egui_ctx);
-            Ok(Box::new(GuiApp::new(client, sources, index, built_in_player)))
+            let mut root = Root { stage: Stage::Login(Box::new(login_screen(None))), sources, source: index, built_in_player };
+            if let Some(client) = client {
+                root.start(client);
+            }
+            Ok(Box::new(root))
         }),
     )
     .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
+}
+
+fn login_screen(note: Option<String>) -> login_view::LoginScreen {
+    let config = crate::equalizer::config_dir().unwrap_or_default();
+    login_view::LoginScreen::new(config, note)
+}
+
+/// The login screen, then the window itself.
+enum Stage {
+    Login(Box<login_view::LoginScreen>),
+    Main(Box<GuiApp>),
+}
+
+/// What the window shows: the login screen while nobody is logged in, then the player.
+struct Root {
+    stage: Stage,
+    sources: Vec<ThemeSource>,
+    source: usize,
+    built_in_player: bool,
+}
+
+impl Root {
+    /// Goes on with the account of `client`: everything from here on is that account's.
+    fn start(&mut self, client: Client) {
+        let client = Arc::new(client);
+        identify(&client);
+        self.stage = Stage::Main(Box::new(GuiApp::new(client, self.sources.clone(), self.source, self.built_in_player)));
+    }
+}
+
+/// Tells the listening history whose account is logged in, so every account has its own history.
+/// Asks Spotify once and gives up after a few seconds (offline), then the old shared file is used.
+fn identify(client: &Arc<Client>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let client = client.clone();
+    tokio::spawn(async move {
+        let _ = tx.send(client.me().await.map(|user| user.id));
+    });
+    if let Ok(Ok(id)) = rx.recv_timeout(Duration::from_secs(4)) {
+        crate::history::set_user(&id);
+    }
+}
+
+impl eframe::App for Root {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let done = match &mut self.stage {
+            Stage::Login(screen) => screen.draw(ui),
+            Stage::Main(app) => {
+                app.ui(ui, frame);
+                return;
+            }
+        };
+        if let Some(client) = done {
+            self.start(client);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn on_exit(&mut self) {
+        if let Stage::Main(app) = &mut self.stage {
+            app.on_exit();
+        }
+    }
 }
 
 /// The icon of the window and the task bar. The same picture is in the .exe (see build.rs).
@@ -487,6 +555,12 @@ struct GuiApp {
     /// The day the Release Radar was last opened, for the Friday reminder.
     radar_seen: Option<u64>,
     show_settings: bool,
+    /// The logout was asked for in the settings and waits for the second click.
+    confirm_logout: bool,
+    /// The logout was confirmed: the next frame deletes the login and closes the window.
+    logout_requested: bool,
+    /// The window closes only to start again, with the login screen.
+    relaunch: bool,
     /// The lyrics page is open instead of the normal content.
     show_lyrics: bool,
     /// The statistics page is open instead of the normal content.
@@ -610,6 +684,9 @@ impl GuiApp {
             accent,
             radar_seen: if cfg!(test) { None } else { release_radar::load_seen() },
             show_settings: false,
+            confirm_logout: false,
+            logout_requested: false,
+            relaunch: false,
             show_lyrics: false,
             show_stats: false,
             show_artist: false,
@@ -993,7 +1070,10 @@ impl GuiApp {
         self.draw_quick(&ctx);
         self.draw_theme_import(&ctx);
         self.draw_palette(&ctx);
-        self.handle_resize_edges(&ctx);
+        Self::handle_resize_edges(&ctx);
+        if self.logout_requested {
+            self.log_out(&ctx);
+        }
 
         if (self.overlay_open()) && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.close_overlays();
@@ -2117,6 +2197,7 @@ impl GuiApp {
         let open = !self.show_settings;
         self.close_overlays();
         self.show_settings = open;
+        self.confirm_logout = false;
     }
 
     /// The settings as a page that replaces the content and scrolls.
@@ -2130,6 +2211,10 @@ impl GuiApp {
             ui.add_space(10.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(760.0);
+                self.draw_account_settings(ui);
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
                 ui.label(rich("Theme", 15.0, ui.visuals().strong_text_color()));
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
@@ -2340,6 +2425,12 @@ impl eframe::App for GuiApp {
         let entry = self.history_tracker.finish(now);
         self.store_play(entry);
         self.plugins.host.stop_all();
+        // After a logout the program starts again, and its first window is the login.
+        if self.relaunch
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let _ = std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn();
+        }
     }
 }
 

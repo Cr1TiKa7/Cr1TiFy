@@ -1,4 +1,5 @@
-//! Opens the Cr1TiFy window. Log in first with `cr1tify login`.
+//! Opens the Cr1TiFy window. The first start asks to log in with Spotify; after that the
+//! saved login is used (log out in the settings).
 //!
 //! Usage: `cr1tify-gui [--theme NAME|FILE.css] [--no-player]`
 
@@ -36,8 +37,9 @@ fn main() {
         Err(e) => return fail(&e),
     };
     let _guard = runtime.enter();
-    let result = cr1tify::Client::from_default_store().and_then(|c| cr1tify::gui::run(c, theme.as_deref(), player));
-    if let Err(e) = result {
+    // Nobody logged in yet (or logged out): the window starts with the login screen.
+    let client = cr1tify::Client::from_default_store().ok();
+    if let Err(e) = cr1tify::gui::run(client, theme.as_deref(), player) {
         fail(&e);
     }
 }
