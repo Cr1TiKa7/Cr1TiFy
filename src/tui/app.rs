@@ -218,8 +218,13 @@ pub struct Status {
     pub error: bool,
 }
 
+/// How many tabs the back button remembers.
+const BACK_DEPTH: usize = 20;
+
 pub struct App {
     pub tab: Tab,
+    /// The tabs left behind, newest last, for the back button.
+    back: Vec<Tab>,
     pub playback: Option<PlaybackState>,
     playback_at: Instant,
     /// Values the user just changed, so a late server answer does not flip them back.
@@ -269,6 +274,7 @@ impl App {
     pub fn new() -> Self {
         Self {
             tab: Tab::Playing,
+            back: Vec::new(),
             playback: None,
             playback_at: Instant::now(),
             held: Held::default(),
@@ -483,11 +489,22 @@ impl App {
         self.move_and_load(0)
     }
 
-    /// Leaves an opened playlist or album.
-    pub fn go_back(&mut self) {
+    /// Goes one step back: out of an opened playlist or album, otherwise to the tab that was
+    /// shown before. Returns what the tab needs to load.
+    pub fn go_back(&mut self) -> Vec<Action> {
         if self.in_detail_view() {
             self.detail = None;
+            return Vec::new();
         }
+        match self.back.pop() {
+            Some(tab) => self.enter_tab(tab),
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether the back button has anywhere to go.
+    pub fn can_go_back(&self) -> bool {
+        self.in_detail_view() || !self.back.is_empty()
     }
 
     pub fn queue_selected(&mut self) -> Vec<Action> {
@@ -574,6 +591,16 @@ impl App {
     // ---- input ----
 
     pub fn switch_tab(&mut self, tab: Tab) -> Vec<Action> {
+        if tab != self.tab {
+            self.back.push(self.tab);
+            if self.back.len() > BACK_DEPTH {
+                self.back.remove(0);
+            }
+        }
+        self.enter_tab(tab)
+    }
+
+    fn enter_tab(&mut self, tab: Tab) -> Vec<Action> {
         self.tab = tab;
         match tab {
             Tab::Playlists if self.playlists.is_empty() => vec![Action::LoadPlaylists],
@@ -1757,6 +1784,31 @@ mod tests {
         assert!(app.detail_view().is_some());
         app.go_back();
         assert!(app.detail_view().is_none());
+    }
+
+    #[test]
+    fn back_returns_to_the_tabs_left_behind() {
+        let mut app = App::new();
+        assert!(!app.can_go_back());
+        app.switch_tab(Tab::Search);
+        app.switch_tab(Tab::Search);
+        app.switch_tab(Tab::Queue);
+        assert!(app.can_go_back());
+        assert_eq!(app.go_back(), Vec::new());
+        assert_eq!(app.tab, Tab::Search);
+        app.go_back();
+        assert_eq!(app.tab, Tab::Playing);
+        assert!(!app.can_go_back());
+        app.go_back();
+        assert_eq!(app.tab, Tab::Playing, "nothing to go back to");
+        // Going back does not add to the history.
+        assert!(app.back.is_empty());
+        // Tabs that load something ask for it again.
+        app.switch_tab(Tab::Albums);
+        app.switch_tab(Tab::Queue);
+        assert_eq!(app.go_back(), vec![Action::LoadAlbums { offset: 0 }]);
+        assert_eq!(app.go_back(), Vec::new());
+        assert_eq!(app.tab, Tab::Playing);
     }
 
     #[test]

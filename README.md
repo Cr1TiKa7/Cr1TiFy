@@ -104,6 +104,8 @@ A native window built with egui, laid out like the Spotify desktop client: a sid
 
 The window has its own title bar (minimize, maximize, close, drag to move, double-click to maximize, resize at the edges) instead of the system frame.
 
+The sidebar is split into the menu, the playlists (with their number, a scroll bar that stays visible and a line above) and settings with your name. The arrow at the top left goes back: out of an opened playlist or album, out of the lyrics, otherwise to the page you came from. It is dimmed when there is nowhere to go.
+
 ### Home: new releases and the Friday reminder
 
 Spotify does not hand its personal playlists (Release Radar, Discover Weekly, Daily Mixes) to other apps: they are not in the library list and not found by search, even when saved. So the home page of the Spotube themes builds a radar of its own, "New releases": the albums and singles of the artists you follow from the last four weeks, newest first (one request per followed artist, in the background). A green or accent colored "NEW" next to the title and a dot at "Browse" remind you from every Friday until you opened one of them, then they go away until the next Friday (`release-radar-seen` in `%APPDATA%\cr1tify`). "Liked Songs" is an entry of the menu, and clicking the number column of a track plays it right away (double-click works everywhere in the row).
@@ -128,6 +130,10 @@ The microphone button in the player bar (and "Lyrics" in the sidebar of the Spot
 
 Settings has an accent color: a few colors, any color through the picker, or "Theme color" for the one the theme brings. It is dodger blue by default and replaces the accent of every theme (`gui-accent.txt` in `%APPDATA%\cr1tify`). Themes can use `--accent-hover`, `--accent-soft` (see-through, for backgrounds), `--accent-ink` (colored text) and `--on-accent` (readable text on the accent) next to `--accent`; they only get values when an accent is chosen, so give them a fallback: `color: var(--on-accent, #ffffff)`.
 
+### Audio output
+
+Settings has "Audio output" to choose the speakers or headphones of the built-in player, next to the system default. The player page lists the outputs and switches the audio (`setSinkId` on the Web Audio context). The browser engine only shows the names of the outputs to a page that has been allowed to use the microphone, so the window grants that permission to its hidden player page; it never records, the microphone is released at once, and only when the list is asked for (opening Settings, "Refresh") or a saved output is applied. The choice is kept by the name of the device (`output-device.txt` in `%APPDATA%\cr1tify`); if that device is not there at the next start, the system default is used and the Settings show why. Other Spotify devices (phone, the Spotify app) are not affected.
+
 ### Updates
 
 The window looks for a newer release on GitHub when it starts (switch it off in Settings, or press "Check now" there). A bar under the title bar then offers the version and lets you decide: "Update now", "What's new", "Later" or "Skip this version". Nothing is downloaded or replaced before you click "Update now". The update takes `cr1tify-gui-windows-x64.exe` from the release, checks its SHA-256 against `SHA256SUMS.txt` of the same release, moves the running program aside and puts the new one in its place; "Restart now" starts it. It needs write access to the folder of the program. The choices are kept in `update.json` in `%APPDATA%\cr1tify`.
@@ -149,7 +155,7 @@ The look comes from a CSS file. Five come with the program (`themes/*.css`): `sp
 
 ```css
 :root { --accent: #1ed760; }                       /* custom properties, var(--accent) */
-.sidebar { background: linear-gradient(to bottom, #2b2220, #1a1413); width: 232px; }
+.sidebar { background: linear-gradient(to bottom, #242424, #141414); width: 232px; }
 .tab.active { color: #fff; border-color: var(--accent); }
 .card:hover { background: rgba(255, 255, 255, 0.07); }
 .card-image.round { border-radius: 50%; }

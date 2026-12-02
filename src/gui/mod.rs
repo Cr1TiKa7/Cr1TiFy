@@ -12,6 +12,7 @@ mod audio_name;
 mod eq_view;
 mod icons;
 mod lyrics_view;
+mod output_view;
 mod titlebar;
 mod update_view;
 pub mod theme;
@@ -460,6 +461,9 @@ struct GuiApp {
     lyrics_free_until: Option<Instant>,
     /// The equalizer values shared with the player page, your own presets and the text fields.
     eq: crate::webplayer::SharedEq,
+    output: crate::webplayer::SharedOutput,
+    /// The player page was asked for its outputs since the settings were first opened.
+    output_listed: bool,
     eq_presets: Vec<crate::equalizer::Preset>,
     eq_name: String,
     eq_message: Option<String>,
@@ -527,6 +531,11 @@ impl GuiApp {
             lyrics_scroll: 0.0,
             lyrics_free_until: None,
             eq: Arc::new(std::sync::Mutex::new(eq_settings)),
+            output: Arc::new(std::sync::Mutex::new(crate::webplayer::Output {
+                selected: if cfg!(test) { String::new() } else { output_view::read_saved_output() },
+                ..Default::default()
+            })),
+            output_listed: false,
             eq_presets,
             eq_name: String::new(),
             eq_message: None,
@@ -547,7 +556,7 @@ impl GuiApp {
         ]);
         if built_in_player {
             let tx = this.tx.clone();
-            this.player_url = Some(crate::webplayer::spawn(this.client.clone(), this.eq.clone(), move |notice| {
+            this.player_url = Some(crate::webplayer::spawn(this.client.clone(), this.eq.clone(), this.output.clone(), move |notice| {
                 let _ = tx.send(match notice {
                     crate::webplayer::Notice::Info(text) => Msg::Notice(text),
                     crate::webplayer::Notice::Error(text) => Msg::Error(text),
@@ -949,7 +958,9 @@ impl GuiApp {
             ui.spacing_mut().item_spacing.y = 2.0;
             // Back arrow.
             let (back, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-            let color = th.style(&["icon"], resp.hovered()).color.unwrap_or(muted);
+            let can_go = self.show_lyrics || self.app.can_go_back();
+            let color = th.style(&["icon"], resp.hovered() && can_go).color.unwrap_or(muted);
+            let color = if can_go { color } else { color.gamma_multiply(0.4) };
             icons::paint(
                 ui.painter(),
                 Rect::from_center_size(pos2(back.left() + 34.0, back.center().y), vec2(26.0, 26.0)),
@@ -958,7 +969,11 @@ impl GuiApp {
                 false,
             );
             if resp.clicked() {
-                self.app.go_back();
+                if self.show_lyrics {
+                    self.show_lyrics = false;
+                } else {
+                    actions.extend(self.app.go_back());
+                }
             }
             ui.add_space(6.0);
 
@@ -982,16 +997,27 @@ impl GuiApp {
                 actions.extend(self.app.switch_tab(Tab::Liked));
             }
 
-            ui.add_space(18.0);
+            ui.add_space(10.0);
+            divider(ui);
+            ui.add_space(12.0);
             let heading = th.style(&["sidebar-heading"], false);
             ui.horizontal(|ui| {
                 ui.add_space(24.0);
-                ui.label(rich("PLAYLISTS", heading.font_size.unwrap_or(11.0), heading.color.unwrap_or(muted)));
+                let count = self.app.playlists.len();
+                ui.label(rich(format!("PLAYLISTS  ({count})"), heading.font_size.unwrap_or(11.0), heading.color.unwrap_or(muted)));
             });
             ui.add_space(4.0);
             let names: Vec<String> = self.app.playlists.iter().map(|p| p.name.clone()).collect();
+            // The bar stays visible, so it is clear that the list goes on.
+            ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+            ui.style_mut().spacing.scroll.foreground_color = false;
+            ui.style_mut().visuals.widgets.inactive.bg_fill = Color32::from_white_alpha(60);
+            ui.style_mut().visuals.widgets.hovered.bg_fill = Color32::from_white_alpha(110);
+            ui.style_mut().visuals.widgets.active.bg_fill = Color32::from_white_alpha(140);
+            ui.style_mut().visuals.extreme_bg_color = Color32::from_white_alpha(12);
             egui::ScrollArea::vertical()
                 .id_salt("sidebar playlists")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for (i, name) in names.iter().enumerate() {
@@ -1004,6 +1030,7 @@ impl GuiApp {
         });
 
         let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 108.0), rect.max);
+        ui.painter().hline(rect.left() + 16.0..=rect.right() - 16.0, bottom.top() - 2.0, Stroke::new(1.0, Color32::from_white_alpha(22)));
         ui.scope_builder(UiBuilder::new().max_rect(bottom), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if self.sidebar_item(ui, Icon::Settings, "Settings", self.show_settings).clicked() {
@@ -2057,6 +2084,8 @@ impl GuiApp {
                     }
                 });
                 ui.add_space(8.0);
+                self.draw_output_settings(ui);
+                ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(4.0);
                 ui.label(rich("Equalizer", 15.0, ui.visuals().strong_text_color()));
@@ -2153,6 +2182,12 @@ const ICON_GAP: f32 = 6.0;
 const TOAST_SECS: f32 = 4.0;
 const TOAST_ERROR_SECS: f32 = 8.0;
 
+/// A thin line across the sidebar that sets one group of entries apart from the next.
+fn divider(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(rect.left() + 16.0..=rect.right() - 16.0, rect.center().y, Stroke::new(1.0, Color32::from_white_alpha(22)));
+}
+
 /// The horizontal line all icons of the player bar sit on: a little above the bar's middle,
 /// because the position slider takes the space below the controls.
 fn icon_line(bar: Rect) -> f32 {
@@ -2169,6 +2204,12 @@ fn build_player_view(frame: &eframe::Frame, url: &str) -> std::result::Result<wr
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(url)
         .with_initialization_script(crate::webplayer::hook_script(&format!("{url}status"), &format!("{url}eq")))
+        // The page reads the names of the audio outputs, which the engine only shows to a page
+        // that has had the microphone. It never records: the stream is stopped right away.
+        .with_permission_handler(|kind| match kind {
+            wry::PermissionKind::Microphone => wry::PermissionResponse::Allow,
+            _ => wry::PermissionResponse::Default,
+        })
         .with_bounds(wry::Rect {
             position: LogicalPosition::new(0, 0).into(),
             size: LogicalSize::new(1, 1).into(),

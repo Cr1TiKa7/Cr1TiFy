@@ -10,6 +10,8 @@ pub(super) const BAR_HEIGHT: f32 = 34.0;
 const BUTTON_WIDTH: f32 = 46.0;
 /// Width of the invisible border that resizes the window.
 const EDGE: f32 = 5.0;
+/// Two presses on the bar within this many seconds are a double click.
+const DOUBLE_CLICK_SECS: f64 = 0.45;
 const CLOSE_HOVER: Color32 = Color32::from_rgb(232, 17, 35);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,11 +36,21 @@ impl GuiApp {
         // The icon and the title, and everything left of the buttons moves the window.
         let drag = Rect::from_min_max(rect.min, pos2(rect.right() - 3.0 * BUTTON_WIDTH, rect.bottom()));
         let resp = ui.interact(drag, ui.scope_id().with("titlebar drag"), Sense::click_and_drag());
-        if resp.drag_started_by(egui::PointerButton::Primary) {
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-        if resp.double_clicked() {
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        // The window starts moving the moment the button goes down, not after egui has seen a
+        // drag: the system takes over the mouse, so a drag that needs movement first can be
+        // lost to a slow first move. That swallows egui's own double click, so a second press
+        // shortly after the first one is recognized here and maximizes instead.
+        if resp.hovered() && ctx.input(|i| i.pointer.primary_pressed()) {
+            let now = ctx.input(|i| i.time);
+            let key = ui.scope_id().with("titlebar last press");
+            let last: Option<f64> = ctx.data(|d| d.get_temp(key));
+            if last.is_some_and(|t| now - t < DOUBLE_CLICK_SECS) {
+                ctx.data_mut(|d| d.remove_temp::<f64>(key));
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+            } else {
+                ctx.data_mut(|d| d.insert_temp(key, now));
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
         }
         let icon = self.brand_texture(&ctx);
         let icon_rect = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(16.0, 16.0));

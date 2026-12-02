@@ -94,6 +94,28 @@ struct StatusBody {
 /// The equalizer settings the window edits and the player page polls.
 pub type SharedEq = Arc<std::sync::Mutex<crate::equalizer::Settings>>;
 
+/// One audio output the player page can play on.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OutputDevice {
+    pub id: String,
+    pub label: String,
+}
+
+/// Which audio output the player uses, shared between the window and the player page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Output {
+    /// The name of the chosen device. Empty means the system default.
+    pub selected: String,
+    /// Counts up whenever the window wants a fresh list of devices.
+    pub refresh: u64,
+    /// The devices the page found, after the last refresh.
+    pub devices: Vec<OutputDevice>,
+    /// Why the page could not use the chosen device or list the devices, if it could not.
+    pub problem: Option<String>,
+}
+
+pub type SharedOutput = Arc<std::sync::Mutex<Output>>;
+
 /// Script that runs in every frame of the player view, including the SDK's own iframe where
 /// the audio element lives. It puts the equalizer between that element and the speakers:
 /// preamp, ten filters and a limiter, with the values polled from `eq_url`. When the
@@ -107,6 +129,45 @@ pub fn hook_script(status_url: &str, eq_url: &str) -> String {
 const HOOK: &str = r#"(() => {
   const statusUrl = '__STATUS__', eqUrl = '__EQ__', freqs = [__BANDS__];
   const send = o => fetch(statusUrl, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ kind: 'debug', text: JSON.stringify(o) }) }).catch(() => {});
+  const answer = (kind, text) => fetch(statusUrl, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ kind, text }) }).catch(() => {});
+  // The SDK's frame may only choose the audio output and list the devices if the page that
+  // embeds it allows that. Every frame the page creates gets those two permissions.
+  const extra = 'microphone *; speaker-selection *';
+  const makeFrame = Document.prototype.createElement;
+  Document.prototype.createElement = function (tag) {
+    const el = makeFrame.apply(this, arguments);
+    if (typeof tag === 'string' && tag.toLowerCase() === 'iframe') {
+      const set = el.setAttribute;
+      el.setAttribute = function (name, value) { return set.call(this, name, String(name).toLowerCase() === 'allow' ? value + '; ' + extra : value); };
+      try {
+        Object.defineProperty(el, 'allow', { configurable: true, get: () => el.getAttribute('allow') || '', set: v => set.call(el, 'allow', v + '; ' + extra) });
+      } catch (e) {}
+      set.call(el, 'allow', extra);
+    }
+    return el;
+  };
+  // Device names are only visible once the page has had the microphone for a moment, which
+  // is asked for just when a device is chosen or the list is wanted, and let go at once.
+  async function outputs() {
+    let all = await navigator.mediaDevices.enumerateDevices();
+    if (all.some(d => d.kind === 'audiooutput' && !d.label)) {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach(t => t.stop());
+      all = await navigator.mediaDevices.enumerateDevices();
+    }
+    return all.filter(d => d.kind === 'audiooutput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
+  }
+  // The page itself lists the outputs whenever the window asks, so this works before the
+  // first song has played. Only the names are used, the ids differ from frame to frame.
+  if (window === window.top) {
+    let seen = 0;
+    setInterval(() => fetch(eqUrl, { cache: 'no-store' }).then(r => r.json()).then(s => {
+      if (s.refresh === seen) return;
+      seen = s.refresh;
+      outputs().then(list => answer('devices', JSON.stringify(list.map(d => ({ id: d.deviceId, label: d.label })))))
+        .catch(e => answer('output', 'The outputs cannot be listed: ' + String(e && e.message || e)));
+    }).catch(() => {}), 800);
+  }
   const hooked = new WeakSet();
   const origPlay = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () {
@@ -131,7 +192,22 @@ const HOOK: &str = r#"(() => {
     filters.forEach((n, i) => { if (i) filters[i - 1].connect(n); });
     filters[filters.length - 1].connect(limiter);
     limiter.connect(ctx.destination);
-    let on = null, last = '';
+    let on = null, last = '', wantSink = null;
+    const useSink = async () => {
+      try {
+        let id = '';
+        if (wantSink) {
+          const found = (await outputs()).find(d => d.label === wantSink);
+          if (!found) throw new Error('The output "' + wantSink + '" is not available, the system default is used');
+          id = found.deviceId;
+        }
+        await ctx.setSinkId(id);
+        answer('output', '');
+      } catch (e) {
+        ctx.setSinkId('').catch(() => {});
+        answer('output', String(e && e.message || e));
+      }
+    };
     const route = enabled => {
       if (enabled === on) return;
       on = enabled;
@@ -140,6 +216,7 @@ const HOOK: &str = r#"(() => {
     };
     route(false);
     const poll = () => fetch(eqUrl, { cache: 'no-store' }).then(r => r.json()).then(s => {
+      if ((s.output || '') !== wantSink) { wantSink = s.output || ''; useSink(); }
       const key = JSON.stringify(s);
       if (key !== last) {
         last = key;
@@ -214,15 +291,16 @@ struct Server {
     listener: TcpListener,
     secret: String,
     eq: SharedEq,
+    output: SharedOutput,
 }
 
 impl Server {
-    async fn bind(eq: SharedEq) -> Result<Self> {
+    async fn bind(eq: SharedEq, output: SharedOutput) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let secret: String = (0..24)
             .map(|_| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[rand::rng().random_range(0..36)]))
             .collect();
-        Ok(Self { listener, secret, eq })
+        Ok(Self { listener, secret, eq, output })
     }
 
     fn url(&self) -> Result<String> {
@@ -235,9 +313,10 @@ impl Server {
         let prefix = format!("/p/{}/", self.secret);
         loop {
             let Ok((stream, _)) = self.listener.accept().await else { break };
-            let (client, notify, prefix, eq) = (client.clone(), notify.clone(), prefix.clone(), self.eq.clone());
+            let (client, notify, prefix, eq, output) =
+                (client.clone(), notify.clone(), prefix.clone(), self.eq.clone(), self.output.clone());
             tokio::spawn(async move {
-                let _ = handle(stream, &prefix, &client, &*notify, &eq).await;
+                let _ = handle(stream, &prefix, &client, &*notify, &eq, &output).await;
             });
         }
     }
@@ -249,6 +328,7 @@ async fn handle(
     client: &Client,
     notify: &(dyn Fn(Notice) + Send + Sync),
     eq: &SharedEq,
+    output: &SharedOutput,
 ) -> std::io::Result<()> {
     let mut buf = Vec::new();
     let request = loop {
@@ -266,11 +346,18 @@ async fn handle(
             _ => return stream.write_all(&response("400 Bad Request", "text/plain", "bad request")).await,
         }
     };
-    let reply = route(&request, prefix, client, notify, eq).await;
+    let reply = route(&request, prefix, client, notify, eq, output).await;
     stream.write_all(&reply).await
 }
 
-async fn route(req: &Request, prefix: &str, client: &Client, notify: &(dyn Fn(Notice) + Send + Sync), eq: &SharedEq) -> Vec<u8> {
+async fn route(
+    req: &Request,
+    prefix: &str,
+    client: &Client,
+    notify: &(dyn Fn(Notice) + Send + Sync),
+    eq: &SharedEq,
+    output: &SharedOutput,
+) -> Vec<u8> {
     // A page of another site must not be able to reach the token through a rebinding trick.
     if !req.host.starts_with("127.0.0.1") {
         return response("403 Forbidden", "text/plain", "forbidden");
@@ -286,7 +373,13 @@ async fn route(req: &Request, prefix: &str, client: &Client, notify: &(dyn Fn(No
         },
         ("GET", "eq") => {
             let settings = eq.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let body = serde_json::to_string(&settings).unwrap_or_else(|_| "{}".into());
+            let mut body = serde_json::to_value(&settings).unwrap_or_else(|_| serde_json::json!({}));
+            {
+                let out = output.lock().unwrap_or_else(|e| e.into_inner());
+                body["output"] = out.selected.clone().into();
+                body["refresh"] = out.refresh.into();
+            }
+            let body = body.to_string();
             // The SDK frame is another origin and has to be allowed to read this.
             let mut reply = response("200 OK", "application/json", &body);
             let head_end = reply.windows(2).position(|w| w == b"\r\n").unwrap_or(0);
@@ -295,7 +388,7 @@ async fn route(req: &Request, prefix: &str, client: &Client, notify: &(dyn Fn(No
         }
         ("POST", "status") => {
             if let Ok(status) = serde_json::from_slice::<StatusBody>(&req.body) {
-                apply_status(status, client, notify);
+                apply_status(status, client, notify, output);
             }
             response("204 No Content", "text/plain", "")
         }
@@ -303,7 +396,7 @@ async fn route(req: &Request, prefix: &str, client: &Client, notify: &(dyn Fn(No
     }
 }
 
-fn apply_status(status: StatusBody, client: &Client, notify: &(dyn Fn(Notice) + Send + Sync)) {
+fn apply_status(status: StatusBody, client: &Client, notify: &(dyn Fn(Notice) + Send + Sync), output: &SharedOutput) {
     if status.kind != "debug" && std::env::var_os("CR1TIFY_PLAYER_DEBUG").is_some() {
         eprintln!("[player] {}: {}", status.kind, status.text);
     }
@@ -316,6 +409,15 @@ fn apply_status(status: StatusBody, client: &Client, notify: &(dyn Fn(Notice) + 
             client.set_fallback_device(None);
             notify(Notice::Error(format!("Built-in player: {}", status.text)));
         }
+        ("devices", _) => {
+            if let Ok(devices) = serde_json::from_str::<Vec<OutputDevice>>(&status.text) {
+                output.lock().unwrap_or_else(|e| e.into_inner()).devices = devices;
+            }
+        }
+        // The page answers every try to use a device or to list them; empty text is success.
+        ("output", _) => {
+            output.lock().unwrap_or_else(|e| e.into_inner()).problem = Some(status.text).filter(|t| !t.is_empty());
+        }
         ("debug", _) if std::env::var_os("CR1TIFY_PLAYER_DEBUG").is_some() => eprintln!("[player] {}", status.text),
         _ => {}
     }
@@ -324,11 +426,11 @@ fn apply_status(status: StatusBody, client: &Client, notify: &(dyn Fn(Notice) + 
 /// Starts the player's local server in the background. The returned channel yields the page
 /// URL as soon as the server listens; the window shows it in a hidden web view (see
 /// [`crate::gui`]), so there is just one window. Progress and problems go to `notify`.
-pub fn spawn(client: Arc<Client>, eq: SharedEq, notify: impl Fn(Notice) + Send + Sync + 'static) -> std::sync::mpsc::Receiver<String> {
+pub fn spawn(client: Arc<Client>, eq: SharedEq, output: SharedOutput, notify: impl Fn(Notice) + Send + Sync + 'static) -> std::sync::mpsc::Receiver<String> {
     let (url_tx, url_rx) = std::sync::mpsc::channel();
     tokio::spawn(async move {
         let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(notify);
-        if let Err(e) = run(client, eq, notify.clone(), url_tx).await {
+        if let Err(e) = run(client, eq, output, notify.clone(), url_tx).await {
             notify(Notice::Error(e.to_string()));
         }
     });
@@ -338,11 +440,12 @@ pub fn spawn(client: Arc<Client>, eq: SharedEq, notify: impl Fn(Notice) + Send +
 async fn run(
     client: Arc<Client>,
     eq: SharedEq,
+    output: SharedOutput,
     notify: Arc<dyn Fn(Notice) + Send + Sync>,
     url_tx: std::sync::mpsc::Sender<String>,
 ) -> Result<()> {
     notify(Notice::Info("Starting the built-in player...".into()));
-    let server = Server::bind(eq).await?;
+    let server = Server::bind(eq, output).await?;
     let _ = url_tx.send(server.url()?);
     tokio::spawn(server.serve(client.clone(), notify.clone()));
     tokio::time::sleep(READY_TIMEOUT).await;
@@ -411,7 +514,8 @@ mod tests {
         let sink = notices.clone();
         let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(move |n| sink.lock().unwrap().push(n));
         let eq: SharedEq = Arc::new(std::sync::Mutex::new(crate::equalizer::Settings::default()));
-        let server = Server::bind(eq.clone()).await.unwrap();
+        let output = SharedOutput::default();
+        let server = Server::bind(eq.clone(), output.clone()).await.unwrap();
         let url = server.url().unwrap();
         let port: u16 = url.split(':').nth(2).unwrap().split('/').next().unwrap().parse().unwrap();
         let secret = server.secret.clone();
@@ -432,6 +536,22 @@ mod tests {
         assert!(eq_reply.contains("Access-Control-Allow-Origin: *"), "{eq_reply}");
         assert!(eq_reply.contains(r#""enabled":true"#) && eq_reply.contains(r#""gains":[6.0,"#), "{eq_reply}");
         assert!(!page.contains("Access-Control-Allow-Origin"), "only the equalizer values are open to other origins");
+
+        // The chosen output goes the same way, and the page reports the devices it found.
+        output.lock().unwrap().selected = "Headphones".into();
+        output.lock().unwrap().refresh = 3;
+        let eq_reply = request(port, &format!("GET /p/{secret}/eq HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).await;
+        assert!(eq_reply.contains(r#""output":"Headphones""#) && eq_reply.contains(r#""refresh":3"#), "{eq_reply}");
+        let post = |body: &str| {
+            format!("POST /p/{secret}/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+        };
+        let devices = r#"{"kind":"devices","text":"[{\"id\":\"a\",\"label\":\"Headphones\"}]"}"#;
+        assert!(request(port, &post(devices)).await.starts_with("HTTP/1.1 204"));
+        assert_eq!(output.lock().unwrap().devices, [OutputDevice { id: "a".into(), label: "Headphones".into() }]);
+        request(port, &post(r#"{"kind":"output","text":"gone"}"#)).await;
+        assert_eq!(output.lock().unwrap().problem.as_deref(), Some("gone"));
+        request(port, &post(r#"{"kind":"output","text":""}"#)).await;
+        assert_eq!(output.lock().unwrap().problem, None);
 
         // Wrong secret, wrong host: nothing is handed out.
         let wrong = request(port, &format!("GET /p/nope/token HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).await;
