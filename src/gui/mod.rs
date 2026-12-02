@@ -11,6 +11,7 @@
 mod audio_name;
 mod eq_view;
 mod home_layout;
+mod history_view;
 mod home_view;
 mod icons;
 mod lyrics_view;
@@ -50,7 +51,7 @@ use update_view::{UpdateMsg, UpdateState};
 use lyrics_view::{LyricsAnswer, LyricsState};
 use home_layout::HomeLayout;
 use search_view::SearchBox;
-use stats_view::StatsPage;
+use stats_view::{StatsPage, bar, stat_tile};
 use theme::{DEFAULT_THEME, Fill, Layout, ROUND, Theme, ThemeSource};
 
 /// Playback is re-read from Spotify this often.
@@ -464,6 +465,11 @@ struct GuiApp {
     show_queue: bool,
     queue_refresh_at: Option<Instant>,
     queue_polled: Instant,
+    /// What the window itself noted about your listening (see `history`).
+    history: Vec<crate::history::Entry>,
+    history_tracker: crate::history::Tracker,
+    history_tick: Instant,
+    history_range: usize,
     /// The search field of the title bar and its suggestions.
     search: SearchBox,
     stats_page: StatsPage,
@@ -551,6 +557,10 @@ impl GuiApp {
             show_queue: false,
             queue_refresh_at: None,
             queue_polled: Instant::now(),
+            history: if cfg!(test) { Vec::new() } else { crate::history::load() },
+            history_tracker: crate::history::Tracker::default(),
+            history_tick: Instant::now(),
+            history_range: 1,
             search: SearchBox::default(),
             stats_page: StatsPage::Overview,
             stats_range: crate::stats::Range::Months6,
@@ -698,6 +708,7 @@ impl GuiApp {
                 }
             }
         }
+        self.track_history();
         if self.last_poll.elapsed() >= POLL_EVERY {
             self.last_poll = Instant::now();
             tui::spawn_playback_poll(self.client.clone(), self.tx.clone(), Duration::ZERO);
@@ -2124,6 +2135,13 @@ impl eframe::App for GuiApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.start_player_view(frame);
         self.draw(ui);
+    }
+
+    fn on_exit(&mut self) {
+        // The song that plays when the window closes still counts.
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let entry = self.history_tracker.finish(now);
+        self.store_play(entry);
     }
 }
 

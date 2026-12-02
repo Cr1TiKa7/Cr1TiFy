@@ -18,6 +18,7 @@ const OFFICIAL_WRAPPED: &str = "https://www.spotify.com/wrapped/";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum StatsPage {
     Overview,
+    History,
     Wrapped,
 }
 
@@ -103,7 +104,20 @@ impl GuiApp {
     pub(super) fn draw_stats(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let inner = rect.shrink(28.0);
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-            self.draw_heading(ui, "Statistics", "Built from your top tracks and artists");
+            self.draw_heading(ui, "Statistics", "Your top items from Spotify and your own listening history");
+            ui.horizontal(|ui| {
+                for (page, label) in [(StatsPage::Overview, "Overview"), (StatsPage::History, "History"), (StatsPage::Wrapped, "Wrapped")] {
+                    if ui.selectable_label(self.stats_page == page, rich(label, 15.0, Color32::PLACEHOLDER)).clicked() {
+                        self.stats_page = page;
+                        self.wrapped_slide = 0;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            if self.stats_page == StatsPage::History {
+                self.draw_history_page(ui);
+                return;
+            }
             match self.app.stats.clone() {
                 StatsState::Ready(stats) => self.draw_stats_ready(ui, stats),
                 StatsState::Denied => {
@@ -137,13 +151,6 @@ impl GuiApp {
         let muted = th.color(&["muted"], Color32::GRAY);
         // Page and time range choice.
         ui.horizontal(|ui| {
-            for (page, label) in [(StatsPage::Overview, "Overview"), (StatsPage::Wrapped, "Wrapped")] {
-                if ui.selectable_label(self.stats_page == page, rich(label, 15.0, Color32::PLACEHOLDER)).clicked() {
-                    self.stats_page = page;
-                    self.wrapped_slide = 0;
-                }
-            }
-            ui.add_space(24.0);
             for range in Range::ALL {
                 if ui.selectable_label(self.stats_range == range, range.label()).clicked() {
                     self.stats_range = range;
@@ -160,6 +167,7 @@ impl GuiApp {
         match self.stats_page {
             StatsPage::Overview => self.draw_overview(ui, &stats),
             StatsPage::Wrapped => self.draw_wrapped(ui, range),
+            StatsPage::History => {}
         }
     }
 
@@ -476,7 +484,7 @@ impl GuiApp {
 }
 
 /// A rounded box with a big number and a small label.
-fn stat_tile(ui: &mut egui::Ui, value: &str, label: &str, value_color: Color32, label_color: Color32) {
+pub(super) fn stat_tile(ui: &mut egui::Ui, value: &str, label: &str, value_color: Color32, label_color: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(150.0, 72.0), Sense::hover());
     ui.painter().rect_filled(rect, 8.0, Color32::from_white_alpha(14));
     ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 14.0, rect.top() + 12.0), Align2::LEFT_TOP, value, FontId::proportional(24.0), value_color);
@@ -484,7 +492,7 @@ fn stat_tile(ui: &mut egui::Ui, value: &str, label: &str, value_color: Color32, 
 }
 
 /// A labelled horizontal bar, `fraction` of the full width.
-fn bar(ui: &mut egui::Ui, label: &str, fraction: f32, value: &str, width: f32, color: Color32) {
+pub(super) fn bar(ui: &mut egui::Ui, label: &str, fraction: f32, value: &str, width: f32, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
     let label_w = 150.0;
     ui.painter()
