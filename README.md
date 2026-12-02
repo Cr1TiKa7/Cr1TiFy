@@ -112,7 +112,7 @@ The window starts its own Spotify Connect device named "Cr1TiFy" and plays the a
 
 ### Themes (CSS)
 
-The look comes from a CSS file. Three come with the program (`themes/*.css`): `spotify-dark` (default), `daylight` and `synthwave`. Pick one in Settings (saved for the next start) or with `--theme NAME`. Your own theme is a `.css` file in `%APPDATA%\cr1tify	hemes` (the Settings popup shows the folder), or any file passed as `--theme path	oile.css`. A file with the name of a built-in theme replaces it. A theme file is reloaded as soon as you save it, so you can edit while the window runs. Problems in a theme (unknown property, bad color) are printed to the console and skipped.
+The look comes from a CSS file. Five come with the program (`themes/*.css`): `spotify-dark` (default), `daylight`, `synthwave`, and the two Spotube style themes `spotube-dark` and `spotube-light` (flat, with a pill navigation, rows of cards on the home page and the slider above the controls). A theme picks that layout with `--layout: spotube;` in `:root`. Pick one in Settings (saved for the next start) or with `--theme NAME`. Your own theme is a `.css` file in `%APPDATA%\cr1tify\themes` (the Settings popup shows the folder), or any file passed as `--theme path\to\file.css`. A file with the name of a built-in theme replaces it. A theme file is reloaded as soon as you save it, so you can edit while the window runs. Problems in a theme (unknown property, bad color) are printed to the console and skipped.
 
 ```css
 :root { --accent: #1ed760; }                       /* custom properties, var(--accent) */

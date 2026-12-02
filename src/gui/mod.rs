@@ -34,7 +34,7 @@ use crate::{
     },
 };
 use icons::Icon;
-use theme::{DEFAULT_THEME, Fill, ROUND, Theme, ThemeSource};
+use theme::{DEFAULT_THEME, Fill, Layout, ROUND, Theme, ThemeSource};
 
 /// Playback is re-read from Spotify this often.
 const POLL_EVERY: Duration = Duration::from_secs(3);
@@ -245,6 +245,39 @@ pub fn playlist_cards(app: &App) -> Vec<Card> {
         .collect()
 }
 
+pub fn album_cards(app: &App) -> Vec<Card> {
+    app.albums
+        .iter()
+        .map(|a| {
+            let year = a.release_date.as_deref().and_then(|d| d.get(..4)).unwrap_or("");
+            let artists = a.artists.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ");
+            Card {
+                title: a.name.clone(),
+                subtitle: [year, artists.as_str()]
+                    .iter()
+                    .filter(|s| !s.is_empty())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(" \u{b7} "),
+                uri: a.uri.clone(),
+                image: image_url(&a.images),
+            }
+        })
+        .collect()
+}
+
+pub fn artist_cards(app: &App) -> Vec<Card> {
+    app.artists
+        .iter()
+        .map(|a| Card {
+            title: a.name.clone(),
+            subtitle: "Artist".into(),
+            uri: a.uri.clone(),
+            image: image_url(&a.images),
+        })
+        .collect()
+}
+
 /// The cards of the current tab (playlists, albums or artists). Empty elsewhere.
 pub fn cards(app: &App) -> Vec<Card> {
     if app.detail_view().is_some() {
@@ -252,35 +285,8 @@ pub fn cards(app: &App) -> Vec<Card> {
     }
     match app.tab {
         Tab::Playlists => playlist_cards(app),
-        Tab::Albums => app
-            .albums
-            .iter()
-            .map(|a| {
-                let year = a.release_date.as_deref().and_then(|d| d.get(..4)).unwrap_or("");
-                let artists = a.artists.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ");
-                Card {
-                    title: a.name.clone(),
-                    subtitle: [year, artists.as_str()]
-                        .iter()
-                        .filter(|s| !s.is_empty())
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join(" \u{b7} "),
-                    uri: a.uri.clone(),
-                    image: image_url(&a.images),
-                }
-            })
-            .collect(),
-        Tab::Artists => app
-            .artists
-            .iter()
-            .map(|a| Card {
-                title: a.name.clone(),
-                subtitle: "Artist".into(),
-                uri: a.uri.clone(),
-                image: image_url(&a.images),
-            })
-            .collect(),
+        Tab::Albums => album_cards(app),
+        Tab::Artists => artist_cards(app),
         _ => Vec::new(),
     }
 }
@@ -381,6 +387,8 @@ struct GuiApp {
     /// The library tab the sidebar entry leads back to.
     library_tab: Tab,
     show_settings: bool,
+    /// The app icon as a texture, for the brand row of the Spotube sidebar.
+    brand: Option<egui::TextureHandle>,
     /// The notice being shown and since when, to remove it after a while.
     toast_since: Option<((String, bool), Instant)>,
     /// The page URL of the built-in player, once its server listens.
@@ -418,12 +426,18 @@ impl GuiApp {
             theme_dirty: true,
             library_tab: Tab::Playlists,
             show_settings: false,
+            brand: None,
             toast_since: None,
             player_url: None,
             player_view: None,
         };
         tui::spawn_playback_poll(this.client.clone(), this.tx.clone(), Duration::ZERO);
-        this.run(vec![Action::LoadMe, Action::LoadPlaylists]);
+        this.run(vec![
+            Action::LoadMe,
+            Action::LoadPlaylists,
+            Action::LoadAlbums { offset: 0 },
+            Action::LoadArtists { after: None },
+        ]);
         if built_in_player {
             let tx = this.tx.clone();
             this.player_url = Some(crate::webplayer::spawn(this.client.clone(), move |notice| {
@@ -448,6 +462,20 @@ impl GuiApp {
                 let _ = self.tx.send(Msg::Error(format!("Built-in player: {e}")));
             }
         }
+    }
+
+    fn spotube(&self) -> bool {
+        self.theme.layout == Layout::Spotube
+    }
+
+    fn brand_texture(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
+        self.brand
+            .get_or_insert_with(|| {
+                let icon = window_icon();
+                let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+                ctx.load_texture("brand", image, egui::TextureOptions::LINEAR)
+            })
+            .clone()
     }
 
     fn run(&mut self, actions: Vec<Action>) {
@@ -631,7 +659,11 @@ impl GuiApp {
 
     /// One entry of the sidebar: an icon and a label, with a bar on the left when active.
     fn sidebar_item(&self, ui: &mut egui::Ui, icon: Icon, label: &str, active: bool) -> egui::Response {
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+        let spotube = self.spotube();
+        let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+        // The Spotube layout has rounded pills with a margin instead of full width bars.
+        let rect = if spotube { full.shrink2(vec2(10.0, 1.0)) } else { full };
+        let (icon_x, text_x) = if spotube { (20.0, 46.0) } else { (34.0, 62.0) };
         let classes: &[&str] = if active { &["sidebar-item", "active"] } else { &["sidebar-item"] };
         let st = self.theme.style(classes, resp.hovered());
         let color = st.color.unwrap_or(Color32::GRAY);
@@ -639,18 +671,18 @@ impl GuiApp {
         if let Some(bg) = st.background {
             paint_fill(painter, rect, st.radius.unwrap_or(0.0), bg, None);
         }
-        if active && let Some(bar) = st.border_color {
+        if active && !spotube && let Some(bar) = st.border_color {
             painter.rect_filled(Rect::from_min_size(rect.min, vec2(4.0, rect.height())), 0.0, bar);
         }
         icons::paint(
             painter,
-            Rect::from_center_size(pos2(rect.left() + 34.0, rect.center().y), vec2(24.0, 24.0)),
+            Rect::from_center_size(pos2(rect.left() + icon_x, rect.center().y), vec2(if spotube { 20.0 } else { 24.0 }, if spotube { 20.0 } else { 24.0 })),
             icon,
             color,
             active,
         );
         painter.text(
-            pos2(rect.left() + 62.0, rect.center().y),
+            pos2(rect.left() + text_x, rect.center().y),
             Align2::LEFT_CENTER,
             label,
             FontId::proportional(st.font_size.unwrap_or(15.0)),
@@ -659,7 +691,72 @@ impl GuiApp {
         resp
     }
 
+    /// The sidebar of the Spotube layout: brand, pill navigation, the user and settings.
+    fn draw_sidebar_spotube(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme.clone();
+        let st = th.style(&["sidebar"], false);
+        let rect = ui.max_rect();
+        if let Some(bg) = st.background {
+            paint_fill(ui.painter(), rect, 0.0, bg, None);
+        }
+        let muted = st.color.unwrap_or(Color32::GRAY);
+        let text = th.color(&["body"], Color32::WHITE);
+        let mut actions = Vec::new();
+
+        let brand = self.brand_texture(ui.ctx());
+        let logo = Rect::from_min_size(rect.min + vec2(18.0, 18.0), vec2(34.0, 34.0));
+        egui::Image::new(&brand).fit_to_exact_size(logo.size()).paint_at(ui, logo);
+        ui.painter().text(
+            pos2(logo.right() + 12.0, logo.center().y),
+            Align2::LEFT_CENTER,
+            "Cr1TiFy",
+            FontId::proportional(19.0),
+            th.color(&["title"], text),
+        );
+
+        let nav = Rect::from_min_max(rect.min + vec2(0.0, 72.0), pos2(rect.right(), rect.bottom() - 64.0));
+        ui.scope_builder(UiBuilder::new().max_rect(nav), |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let current = section(self.app.tab);
+            if self.sidebar_item(ui, Icon::Home, "Browse", self.app.tab == Tab::Playing).clicked() {
+                actions.extend(self.app.switch_tab(Tab::Playing));
+            }
+            if self.sidebar_item(ui, Icon::Search, "Search", current == Section::Search).clicked() {
+                actions.extend(self.app.switch_tab(Tab::Search));
+            }
+            if self.sidebar_item(ui, Icon::Library, "Library", current == Section::Library).clicked() {
+                actions.extend(self.app.switch_tab(self.library_tab));
+            }
+            if self.sidebar_item(ui, Icon::Queue, "Queue", self.app.tab == Tab::Queue).clicked() {
+                actions.extend(self.app.switch_tab(Tab::Queue));
+            }
+        });
+
+        // The user at the bottom: avatar, name and the settings gear.
+        let row = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 60.0), rect.max);
+        let name = self.app.user_name.clone().unwrap_or_else(|| "Not signed in".into());
+        let avatar = Rect::from_center_size(pos2(row.left() + 34.0, row.center().y), vec2(32.0, 32.0));
+        let accent = th.color(&["accent"], Color32::GREEN);
+        ui.painter().circle_filled(avatar.center(), 16.0, accent);
+        let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+        ui.painter().text(avatar.center(), Align2::CENTER_CENTER, initial, FontId::proportional(15.0), Color32::WHITE);
+        ui.painter()
+            .with_clip_rect(Rect::from_min_max(pos2(avatar.right() + 8.0, row.top()), pos2(row.right() - 44.0, row.bottom())))
+            .text(pos2(avatar.right() + 10.0, row.center().y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), text);
+        let gear = Rect::from_center_size(pos2(row.right() - 26.0, row.center().y), vec2(30.0, 30.0));
+        let resp = ui.interact(gear, ui.scope_id().with("gear"), Sense::click());
+        let color = th.style(&["sidebar-item"], resp.hovered() || self.show_settings).color.unwrap_or(muted);
+        icons::paint(ui.painter(), gear.shrink(5.0), Icon::Settings, color, false);
+        if resp.clicked() {
+            self.show_settings = !self.show_settings;
+        }
+        self.run(actions);
+    }
+
     fn draw_sidebar(&mut self, ui: &mut egui::Ui) {
+        if self.spotube() {
+            return self.draw_sidebar_spotube(ui);
+        }
         let th = self.theme.clone();
         let st = th.style(&["sidebar"], false);
         let rect = ui.max_rect();
@@ -790,8 +887,11 @@ impl GuiApp {
         }
         let inner = rect.shrink2(vec2(st.padding.unwrap_or(28.0), st.padding.unwrap_or(28.0)));
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-            self.draw_tab_strip(ui);
+            if !(self.spotube() && section(self.app.tab) == Section::Home) {
+                self.draw_tab_strip(ui);
+            }
             match self.app.tab {
+                Tab::Playing if self.spotube() => self.draw_browse(ui),
                 Tab::Playing => self.draw_home(ui),
                 Tab::Search => self.draw_search(ui),
                 Tab::Queue => {
@@ -923,6 +1023,59 @@ impl GuiApp {
             ui.label(rich(subtitle, sub_st.font_size.unwrap_or(15.0), sub_st.color.unwrap_or(Color32::GRAY)));
         }
         ui.add_space(14.0);
+    }
+
+    /// Switches to the albums and opens the album at `idx` of the loaded ones.
+    fn open_album(&mut self, idx: usize) -> Vec<Action> {
+        self.library_tab = Tab::Albums;
+        let mut actions = self.app.switch_tab(Tab::Albums);
+        actions.extend(self.app.select(idx));
+        actions.extend(self.app.activate());
+        actions
+    }
+
+    /// The home page of the Spotube layout: rows of cards for playlists, albums and artists.
+    fn draw_browse(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme.clone();
+        let text = th.color(&["title"], Color32::WHITE);
+        let muted = th.color(&["muted"], Color32::GRAY);
+        let sections = [
+            ("Your playlists", playlist_cards(&self.app), Tab::Playlists),
+            ("Saved albums", album_cards(&self.app), Tab::Albums),
+            ("Artists you follow", artist_cards(&self.app), Tab::Artists),
+        ];
+        if sections.iter().all(|(_, items, _)| items.is_empty()) {
+            ui.label(rich("Loading...", 14.0, muted));
+            return;
+        }
+        let mut actions = Vec::new();
+        let cols = self.card_columns(ui.available_width());
+        let h = self.card_height();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for (n, (title, items, tab)) in sections.iter().enumerate() {
+                if items.is_empty() {
+                    continue;
+                }
+                ui.label(rich(*title, 22.0, text));
+                ui.add_space(8.0);
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+                for (i, card) in items.iter().take(cols).enumerate() {
+                    let rect = self.card_rect(row, i);
+                    // The id has to differ between the rows.
+                    match self.card(ui, rect, n * 1000 + i, card, *tab == Tab::Artists) {
+                        Some(CardEvent::Open) => match tab {
+                            Tab::Playlists => actions.extend(self.open_playlist(i)),
+                            Tab::Albums => actions.extend(self.open_album(i)),
+                            _ => actions.push(Action::Play(PlayTarget::Context(card.uri.clone()))),
+                        },
+                        Some(CardEvent::Play) => actions.push(Action::Play(PlayTarget::Context(card.uri.clone()))),
+                        None => {}
+                    }
+                }
+                ui.add_space(18.0);
+            }
+        });
+        self.run(actions);
     }
 
     /// The page behind the Home entry: what plays now and the user's playlists.
@@ -1256,16 +1409,18 @@ impl GuiApp {
 
         // The green play button of playlists and albums, shown while the pointer is on the card.
         let mut event = None;
-        if hover && !round {
+        if (hover || self.spotube()) && !round {
             let play = th.style(&["card-play"], false);
-            let center = pos2(img_rect.right() - 26.0, img_rect.bottom() - 26.0);
-            let play_rect = Rect::from_center_size(center, vec2(44.0, 44.0));
+            // Spotube keeps a smaller button on every card, Spotify shows one on hover.
+            let r = if self.spotube() { 15.0 } else { 22.0 };
+            let center = pos2(img_rect.right() - r - 6.0, img_rect.bottom() - r - 6.0);
+            let play_rect = Rect::from_center_size(center, vec2(r * 2.0, r * 2.0));
             let play_resp = ui.interact(play_rect, ui.scope_id().with(("card play", idx)), Sense::click());
-            let radius = if play_resp.hovered() { 24.0 } else { 22.0 };
+            let radius = if play_resp.hovered() { r + 2.0 } else { r };
             ui.painter().circle_filled(center, radius, play.background.map_or(Color32::GREEN, Fill::color));
             icons::paint(
                 ui.painter(),
-                Rect::from_center_size(center, vec2(20.0, 20.0)),
+                Rect::from_center_size(center, vec2(r * 0.9, r * 0.9)),
                 Icon::Play,
                 play.color.unwrap_or(Color32::BLACK),
                 true,
@@ -1350,6 +1505,15 @@ impl GuiApp {
         }
         let w = rect.width();
         let pad = 18.0;
+        if self.spotube() {
+            let part = |from: f32, to: f32| Rect::from_min_max(pos2(rect.left() + w * from, rect.top()), pos2(rect.left() + w * to, rect.bottom()));
+            let left = Rect::from_min_max(pos2(rect.left() + pad, rect.top()), pos2(rect.left() + w * 0.29, rect.bottom()));
+            let right = Rect::from_min_max(pos2(rect.left() + w * 0.71, rect.top()), pos2(rect.right() - pad, rect.bottom()));
+            ui.scope_builder(UiBuilder::new().max_rect(left), |ui| self.player_left(ui));
+            ui.scope_builder(UiBuilder::new().max_rect(part(0.30, 0.70)), |ui| self.player_center_spotube(ui));
+            ui.scope_builder(UiBuilder::new().max_rect(right), |ui| self.player_right_spotube(ui));
+            return;
+        }
         let part = |from: f32, to: f32| Rect::from_min_max(pos2(rect.left() + w * from, rect.top()), pos2(rect.left() + w * to, rect.bottom()));
         let left = Rect::from_min_max(pos2(rect.left() + pad, rect.top()), pos2(rect.left() + w * 0.29, rect.bottom()));
         let right = Rect::from_min_max(pos2(rect.left() + w * 0.71, rect.top()), pos2(rect.right() - pad, rect.bottom()));
@@ -1391,7 +1555,7 @@ impl GuiApp {
         if !artist.is_empty() {
             painter.text(pos2(text_x, icon_line(area) + 20.0), Align2::LEFT_CENTER, artist, FontId::proportional(12.0), muted);
         }
-        if self.app.current_track().is_some() {
+        if self.app.current_track().is_some() && !self.spotube() {
             let liked = self.app.is_current_liked();
             let color = if liked { th.color(&["accent"], Color32::GREEN) } else { th.color(&["icon"], Color32::WHITE) };
             let heart = Rect::from_center_size(pos2(text_x + name_w + 24.0, icon_line(area)), vec2(30.0, 30.0));
@@ -1476,6 +1640,91 @@ impl GuiApp {
         self.run(actions);
     }
 
+    /// Spotube: the position slider on top with the times under its ends, the controls below.
+    fn player_center_spotube(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme.clone();
+        let mut actions = Vec::new();
+        let playing = self.app.is_playing();
+        let shuffle = self.app.playback.as_ref().and_then(|p| p.shuffle_state).unwrap_or(false);
+        let repeat_on = self.app.playback.as_ref().and_then(|p| p.repeat_state.as_deref()).is_some_and(|r| r != "off");
+        let area = ui.max_rect();
+        let mid = area.center().y;
+        let centered = egui::Layout::left_to_right(Align::Center);
+        let width = area.width().min(560.0);
+
+        let duration = self.app.current_track().map_or(0, |t| t.duration_ms);
+        let pos = self.app.progress_ms();
+        let muted = th.color(&["muted"], Color32::GRAY);
+        let slider_row = Rect::from_center_size(pos2(area.center().x, mid - 22.0), vec2(width, 18.0));
+        ui.scope_builder(UiBuilder::new().max_rect(slider_row).layout(centered), |ui| {
+            if let Some(v) = self.slider(ui, pos as f64, duration as f64, width)
+                && duration > 0
+            {
+                actions.extend(self.app.seek_to(v as u64));
+            }
+        });
+        let times = FontId::proportional(11.0);
+        let painter = ui.painter();
+        painter.text(pos2(slider_row.left(), mid - 6.0), Align2::LEFT_CENTER, format_duration(pos), times.clone(), muted);
+        painter.text(pos2(slider_row.right(), mid - 6.0), Align2::RIGHT_CENTER, format_duration(duration), times, muted);
+
+        // Four icons of 30, the play icon of 40 and four gaps of 10.
+        let total = 4.0 * 30.0 + 40.0 + 4.0 * 10.0;
+        let controls = Rect::from_center_size(pos2(area.center().x, mid + 20.0), vec2(total, 40.0));
+        ui.scope_builder(UiBuilder::new().max_rect(controls).layout(centered), |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if self.icon_button(ui, Icon::Shuffle, 22.0, shuffle).clicked() {
+                actions.extend(self.app.toggle_shuffle());
+            }
+            if self.icon_button(ui, Icon::Prev, 20.0, false).clicked() {
+                actions.push(Action::Previous);
+            }
+            if self.icon_button(ui, if playing { Icon::Pause } else { Icon::Play }, 30.0, false).clicked() {
+                actions.extend(self.app.toggle_play());
+            }
+            if self.icon_button(ui, Icon::Next, 20.0, false).clicked() {
+                actions.push(Action::Next);
+            }
+            if self.icon_button(ui, Icon::Repeat, 22.0, repeat_on).clicked() {
+                actions.extend(self.app.cycle_repeat());
+            }
+        });
+        self.run(actions);
+    }
+
+    /// Spotube: the volume slider on top, queue, devices and the heart below.
+    fn player_right_spotube(&mut self, ui: &mut egui::Ui) {
+        let mut actions = Vec::new();
+        let area = ui.max_rect();
+        let mid = area.center().y;
+        let top = Rect::from_center_size(pos2(area.center().x, mid - 22.0), vec2(area.width(), 18.0));
+        ui.scope_builder(UiBuilder::new().max_rect(top).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
+            if let Some(vol) = self.app.volume()
+                && let Some(v) = self.slider(ui, vol as f64, 100.0, area.width().min(190.0))
+            {
+                actions.extend(self.app.set_volume_to(v as u8));
+            }
+        });
+        let row = Rect::from_center_size(pos2(area.center().x, mid + 20.0), vec2(area.width(), 30.0));
+        ui.scope_builder(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if self.app.current_track().is_some() {
+                let liked = self.app.is_current_liked();
+                let heart = self.icon_button(ui, Icon::Heart, 20.0, liked);
+                if heart.clicked() {
+                    actions.extend(self.app.toggle_like_current());
+                }
+            }
+            if self.icon_button(ui, Icon::Devices, 20.0, false).clicked() {
+                actions.push(Action::LoadDevices);
+            }
+            if self.icon_button(ui, Icon::Queue, 20.0, self.app.tab == Tab::Queue).clicked() {
+                actions.extend(self.app.switch_tab(Tab::Queue));
+            }
+        });
+        self.run(actions);
+    }
+
     fn player_right(&mut self, ui: &mut egui::Ui) {
         let mut actions = Vec::new();
         let area = ui.max_rect();
@@ -1520,7 +1769,7 @@ impl GuiApp {
         if let Some(bg) = th.style(&["slider-fill"], hover).background {
             paint_fill(painter, fill, ROUND, bg, None);
         }
-        if hover {
+        if hover || self.spotube() {
             let knob = th.style(&["slider-knob"], false).background.map_or(Color32::WHITE, Fill::color);
             painter.circle_filled(pos2(fill.right(), rail.center().y), 6.0, knob);
         }
@@ -1843,7 +2092,7 @@ mod tests {
         std::fs::write(&path, ".a { color: #fff; }").unwrap();
         let i = pick_source(&mut sources, path.to_str().unwrap()).unwrap();
         assert_eq!(sources[i].path.as_deref(), Some(path.as_path()));
-        assert_eq!(sources.len(), 4);
+        assert_eq!(sources.len(), 6);
         std::fs::remove_file(path).unwrap();
     }
 

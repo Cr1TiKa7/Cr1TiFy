@@ -25,11 +25,24 @@ use std::{
 use eframe::egui::Color32;
 
 /// The themes that come with the program.
-pub const BUILTIN: [(&str, &str); 3] = [
+pub const BUILTIN: [(&str, &str); 5] = [
     ("spotify-dark", include_str!("../../themes/spotify-dark.css")),
     ("daylight", include_str!("../../themes/daylight.css")),
     ("synthwave", include_str!("../../themes/synthwave.css")),
+    ("spotube-dark", include_str!("../../themes/spotube-dark.css")),
+    ("spotube-light", include_str!("../../themes/spotube-light.css")),
 ];
+
+/// How the window is laid out. A theme picks it with `--layout: spotube;` in `:root`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Layout {
+    /// Like the Spotify desktop client: playlists in the sidebar, controls above the slider.
+    #[default]
+    Spotify,
+    /// Like Spotube: brand and pill navigation in the sidebar, rows of cards on the home page,
+    /// slider above the controls.
+    Spotube,
+}
 
 pub const DEFAULT_THEME: &str = "spotify-dark";
 /// "Fully round": a radius larger than any element.
@@ -85,6 +98,7 @@ struct Rule {
 pub struct Theme {
     pub name: String,
     rules: Vec<Rule>,
+    pub layout: Layout,
     pub warnings: Vec<String>,
 }
 
@@ -103,6 +117,14 @@ impl Theme {
             }
         }
 
+        let layout = match vars.get("--layout").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("spotify") => Layout::Spotify,
+            Some("spotube") => Layout::Spotube,
+            Some(other) => {
+                warnings.push(format!("unknown layout `{other}`, using spotify"));
+                Layout::Spotify
+            }
+        };
         let mut rules = Vec::new();
         for (selectors, decls) in &blocks {
             let mut style = Style::default();
@@ -131,7 +153,7 @@ impl Theme {
         }
         // Stable sort: more classes means more specific, equal ones keep source order.
         rules.sort_by_key(|r| (r.classes.len(), r.hover));
-        Theme { name: name.to_owned(), rules, warnings }
+        Theme { name: name.to_owned(), rules, layout, warnings }
     }
 
     /// The style of an element that has all of `classes`. `hover` adds the `:hover` rules.
@@ -532,6 +554,17 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_picks_its_layout() {
+        assert_eq!(Theme::parse("a", ":root { --layout: spotube; }").layout, Layout::Spotube);
+        assert_eq!(Theme::parse("a", ".x { color: #fff; }").layout, Layout::Spotify);
+        let odd = Theme::parse("a", ":root { --layout: tiles; }");
+        assert_eq!(odd.layout, Layout::Spotify);
+        assert_eq!(odd.warnings.len(), 1);
+        assert_eq!(Theme::parse("spotube-dark", BUILTIN[3].1).layout, Layout::Spotube);
+        assert_eq!(Theme::parse("spotube-light", BUILTIN[4].1).layout, Layout::Spotube);
+    }
+
+    #[test]
     fn user_files_are_listed_and_replace_built_ins_of_the_same_name() {
         let dir = std::env::temp_dir().join(format!("cr1tify-themes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -540,12 +573,12 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), "x").unwrap();
         let list = available(Some(&dir));
         let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["spotify-dark", "daylight", "synthwave", "mine"]);
+        assert_eq!(names, ["spotify-dark", "daylight", "synthwave", "spotube-dark", "spotube-light", "mine"]);
         assert!(list[1].path.is_some() && list[0].path.is_none());
-        assert_eq!(list[3].load().style(&["a"], false).color, Some(c(0x12, 0x34, 0x56)));
+        assert_eq!(list[5].load().style(&["a"], false).color, Some(c(0x12, 0x34, 0x56)));
         assert_eq!(list[1].load().style(&["a"], false).color, Some(c(0x65, 0x43, 0x21)));
-        assert!(list[3].modified().is_some() && list[0].modified().is_none());
+        assert!(list[5].modified().is_some() && list[0].modified().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(available(Some(&dir)).len(), 3);
+        assert_eq!(available(Some(&dir)).len(), BUILTIN.len());
     }
 }

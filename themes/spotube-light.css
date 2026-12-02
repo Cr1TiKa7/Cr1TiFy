@@ -1,0 +1,61 @@
+/* Cr1TiFy theme: spotube-light. Light, flat, green accent and a dark player bar, after the Spotube client. */
+
+:root {
+  --layout: spotube;
+  --accent: #43a047;
+  --text: #1d1d1d;
+  --muted: #757575;
+  --hover: rgba(0, 0, 0, 0.06);
+  --selected: rgba(67, 160, 71, 0.18);
+}
+
+.body        { background: #f7f7f7; color: var(--text); font-size: 14px; }
+.accent      { color: var(--accent); }
+.muted       { color: var(--muted); }
+
+.sidebar     { background: #ffffff; color: var(--muted); width: 200px; }
+.sidebar-item        { color: #424242; font-size: 14px; border-radius: 8px; }
+.sidebar-item:hover  { color: var(--text); background: var(--hover); }
+.sidebar-item.active { color: #2e7d32; background: rgba(67, 160, 71, 0.18); }
+.sidebar-heading     { color: var(--muted); font-size: 11px; }
+.sidebar-caption     { color: var(--muted); font-size: 10px; }
+
+.content     { background: #f7f7f7; padding: 24px; }
+.tab         { color: var(--muted); font-size: 15px; }
+.tab:hover   { color: var(--text); }
+.tab.active  { color: var(--text); border-color: var(--accent); }
+.title       { color: var(--text); font-size: 28px; }
+.subtitle    { color: var(--muted); font-size: 14px; }
+
+.card        { background: transparent; color: var(--text); width: 156px; border-radius: 10px; padding: 8px; font-size: 14px; }
+.card:hover  { background: rgba(0, 0, 0, 0.05); }
+.card-image  { border-radius: 10px; }
+.card-image.round { border-radius: 50%; }
+.card-play   { background: var(--accent); color: #ffffff; }
+
+.row           { color: var(--text); border-radius: 8px; height: 44px; font-size: 14px; }
+.row:hover     { background: var(--hover); }
+.row.selected  { background: var(--selected); }
+.row.playing   { color: var(--accent); }
+
+/* The player bar is dark in both Spotube themes. */
+.player      { background: #1b1b1b; color: #ffffff; height: 96px; }
+.icon        { color: #e0e0e0; }
+.icon:hover  { color: #ffffff; }
+.icon.active { color: #6fd877; }
+
+.button           { background: rgba(0, 0, 0, 0.07); color: var(--text); border-radius: 16px; }
+.button:hover     { background: rgba(0, 0, 0, 0.05); }
+.button-primary   { background: var(--accent); color: #ffffff; border-radius: 50%; }
+.button-primary:hover { background: #388e3c; }
+
+.slider       { background: #d6d6d6; }
+.slider-fill  { background: var(--accent); }
+.slider-fill:hover { background: #388e3c; }
+.slider-knob  { background: var(--accent); }
+
+.input       { background: rgba(0, 0, 0, 0.07); color: var(--text); border-radius: 22px; }
+.popup       { background: #ffffff; color: var(--text); border-radius: 10px; }
+.toast       { background: #ffffff; border-color: rgba(0, 0, 0, 0.14); }
+.status      { color: var(--accent); }
+.status.error { color: #c62828; }
