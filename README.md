@@ -147,7 +147,7 @@ Spotify keeps its own mixes away from apps like this one, and artist objects no 
 
 ### Volume
 
-The last volume is kept in `volume.txt` in the config directory, and the built-in player starts with it instead of 50 %.
+The last volume is kept in `volume.txt` in the config directory, and the built-in player starts with it instead of 50 %. The speaker icon next to the volume slider mutes the sound and brings the volume back with a second click; a muted volume (0) is not stored, so the player never starts silent.
 
 ### Now Playing and colors from the cover
 

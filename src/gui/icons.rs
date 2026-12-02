@@ -15,6 +15,8 @@ pub enum Icon {
     Queue,
     Devices,
     Volume,
+    /// The speaker with a cross: the sound is off.
+    Muted,
     Back,
     Home,
     Search,
@@ -158,6 +160,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
             solid(&[(0.12, 0.40), (0.30, 0.40), (0.52, 0.20), (0.52, 0.80), (0.30, 0.60), (0.12, 0.60)]);
             line(&[(0.64, 0.38), (0.72, 0.50), (0.64, 0.62)]);
             line(&[(0.74, 0.26), (0.86, 0.50), (0.74, 0.74)]);
+        }
+        Icon::Muted => {
+            solid(&[(0.10, 0.40), (0.28, 0.40), (0.50, 0.20), (0.50, 0.80), (0.28, 0.60), (0.10, 0.60)]);
+            line(&[(0.64, 0.38), (0.88, 0.62)]);
+            line(&[(0.64, 0.62), (0.88, 0.38)]);
         }
         Icon::Back => {
             line(&[(0.84, 0.50), (0.16, 0.50)]);

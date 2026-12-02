@@ -605,6 +605,8 @@ struct GuiApp {
     /// When the empty playlist list was asked for again, and how often (the first request can
     /// fail while the window starts with many at once).
     playlist_retry: (Instant, u8),
+    /// The volume before the speaker icon muted the sound, to come back to.
+    volume_before_mute: Option<u8>,
     /// Covers of albums that were opened from somewhere else than the saved albums (by URI).
     album_covers: HashMap<String, String>,
     /// The text in the filter field above a song list, and the list it belongs to.
@@ -753,6 +755,7 @@ impl GuiApp {
             mixes: Arc::new(Vec::new()),
             mixes_key: (0, 0),
             mix_source_asked: false,
+            volume_before_mute: None,
             disco: artist_view::Disco::default(),
             list_filter_key: String::new(),
             confirm_logout: false,
@@ -2286,6 +2289,30 @@ impl GuiApp {
         self.run(actions);
     }
 
+    /// The speaker next to the volume slider: mutes, and a second click brings the volume back.
+    fn toggle_mute(&mut self) -> Vec<Action> {
+        match self.app.volume() {
+            Some(v) if v > 0 => {
+                self.volume_before_mute = Some(v.min(100) as u8);
+                self.app.set_volume_to(0)
+            }
+            Some(_) => {
+                let back = self.volume_before_mute.take().filter(|v| *v > 0).unwrap_or_else(crate::webplayer::load_volume);
+                self.app.set_volume_to(back.max(1))
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// The speaker icon beside the slider, with the cross while the volume is 0.
+    fn mute_button(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let muted = self.app.volume() == Some(0);
+        let button = self.icon_button(ui, if muted { Icon::Muted } else { Icon::Volume }, 20.0, false);
+        if button.on_hover_text(if muted { "Unmute" } else { "Mute" }).clicked() {
+            actions.extend(self.toggle_mute());
+        }
+    }
+
     /// Spotube: the volume slider on top, queue, devices and the heart below.
     fn player_right_spotube(&mut self, ui: &mut egui::Ui) {
         let mut actions = Vec::new();
@@ -2304,6 +2331,10 @@ impl GuiApp {
                 && let Some(v) = self.slider(ui, vol as f64, 100.0, span.min(top.width()))
             {
                 actions.extend(self.app.set_volume_to(v as u8));
+            }
+            if self.app.volume().is_some() {
+                // The icon takes the free place left of the slider.
+                self.mute_button(ui, &mut actions);
             }
         });
         let row = Rect::from_center_size(pos2(area.center().x, mid + 19.0), vec2(area.width(), 30.0));
@@ -2348,7 +2379,7 @@ impl GuiApp {
                 if let Some(v) = self.slider(ui, vol as f64, 100.0, 110.0) {
                     actions.extend(self.app.set_volume_to(v as u8));
                 }
-                let _ = self.icon_button(ui, Icon::Volume, 20.0, false);
+                self.mute_button(ui, &mut actions);
             }
             if self.icon_button(ui, Icon::Devices, 20.0, false).clicked() {
                 actions.push(Action::LoadDevices);
@@ -2863,6 +2894,17 @@ mod tests {
         let up = shortcut_actions(&mut app, &only(egui::Key::ArrowUp, true));
         assert_eq!(up.len(), 1);
         assert_eq!(app.volume(), Some((before + 5).min(100)));
+    }
+
+    #[tokio::test]
+    async fn the_speaker_mutes_and_brings_the_volume_back() {
+        let mut gui = gui();
+        gui.app.apply(Msg::Playback(Some(playing_state())));
+        let before = gui.app.volume().expect("the test state has a device with a volume");
+        assert_eq!(gui.toggle_mute(), vec![Action::SetVolume(0)]);
+        assert_eq!(gui.app.volume(), Some(0));
+        assert_eq!(gui.toggle_mute(), vec![Action::SetVolume(before as u8)]);
+        assert_eq!(gui.app.volume(), Some(before));
     }
 
     #[test]

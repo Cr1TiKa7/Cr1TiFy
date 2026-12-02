@@ -226,7 +226,10 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
         Action::Next => client.next(None).await?,
         Action::Previous => client.previous(None).await?,
         Action::SetVolume(v) => {
-            crate::webplayer::save_volume(v);
+            // Muting is not a volume to come back at: the player never starts silent.
+            if v > 0 {
+                crate::webplayer::save_volume(v);
+            }
             client.set_volume(v, None).await?
         }
         Action::Seek(ms) => client.seek(ms, None).await?,
