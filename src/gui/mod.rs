@@ -624,6 +624,10 @@ struct GuiApp {
     mix_name: (String, String),
     /// Whether the playlists for the mixes were asked for.
     mix_source_asked: bool,
+    /// The older liked songs of "Rediscover" were asked for, and what is picked of them.
+    rediscover_asked: bool,
+    rediscover_picks: Vec<crate::models::Track>,
+    rediscover_key: (usize, usize, usize, usize, u64),
     /// The chips above the discography of an artist.
     disco: artist_view::Disco,
     list_filter_key: String,
@@ -767,6 +771,9 @@ impl GuiApp {
             mixes: Arc::new(Vec::new()),
             mixes_key: (0, 0),
             mix_source_asked: false,
+            rediscover_asked: false,
+            rediscover_picks: Vec::new(),
+            rediscover_key: (0, 0, 0, 0, 0),
             mix_name: (String::new(), String::new()),
             volume_before_mute: None,
             media_keys_started: false,
@@ -3339,8 +3346,8 @@ mod tests {
             for edit in [false, true] {
                 gui.home_edit = edit;
                 gui.home = HomeLayout::default();
-                gui.home.toggle(7);
                 gui.home.toggle(8);
+                gui.home.toggle(9);
                 frame(&mut gui, &ctx);
                 frame(&mut gui, &ctx);
             }
@@ -3348,7 +3355,7 @@ mod tests {
         // The statistics sections are asked for when they are shown and nothing is loaded.
         let mut gui = self::gui();
         gui.home = HomeLayout::default();
-        gui.home.toggle(7);
+        gui.home.toggle(8);
         gui.app.tab = Tab::Playing;
         frame(&mut gui, &ctx);
         assert!(matches!(gui.app.stats, crate::tui::app::StatsState::Loading));

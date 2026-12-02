@@ -69,6 +69,21 @@ impl GuiApp {
                 actions.push(Action::LoadMixSource { playlists });
             }
         }
+        // Older liked songs for "Rediscover": the ones of an earlier day are there at once.
+        if self.home.shows(HomeItem::Rediscover) && !self.rediscover_asked && self.app.liked_total > 0 && !cfg!(test) {
+            self.rediscover_asked = true;
+            let fresh = match crate::rediscover::load_cache() {
+                Some((day, list)) => {
+                    self.app.apply(Msg::Rediscover(std::sync::Arc::new(list)));
+                    day == crate::release_radar::today()
+                }
+                None => false,
+            };
+            if !fresh {
+                actions.push(Action::LoadRediscover { total: self.app.liked_total });
+            }
+        }
+        self.refresh_rediscover();
         let wants_stats = self.home.shows(HomeItem::TopArtists) || self.home.shows(HomeItem::TopTracks) || self.home.shows(HomeItem::Mixes);
         if wants_stats && matches!(self.app.stats, StatsState::Idle) {
             self.app.stats = StatsState::Loading;
@@ -170,6 +185,23 @@ impl GuiApp {
         }
     }
 
+    /// Picks the songs of "Rediscover" again when what they come from changed.
+    pub(super) fn refresh_rediscover(&mut self) {
+        let mix_ptr = self.app.mix_source.as_ref().map_or(0, |s| std::sync::Arc::as_ptr(s) as usize);
+        let old_ptr = self.app.rediscover.as_ref().map_or(0, |s| std::sync::Arc::as_ptr(s) as usize);
+        let day = crate::release_radar::today();
+        let key = (mix_ptr, old_ptr, self.history.len(), self.app.liked.len(), day);
+        if self.rediscover_key == key {
+            return;
+        }
+        self.rediscover_key = key;
+        let mut pool: Vec<crate::models::Track> = self.app.rediscover.iter().flat_map(|l| l.iter().cloned()).collect();
+        pool.extend(self.app.mix_source.iter().flat_map(|s| s.iter()).filter(|p| p.liked).flat_map(|p| p.tracks.iter().cloned()));
+        pool.extend(self.app.liked.iter().cloned());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.rediscover_picks = crate::rediscover::pick(&pool, &self.history, now, day, crate::rediscover::LIMIT);
+    }
+
     /// The cover of a song from what is loaded (the plays from before the history kept covers have none).
     fn cover_of_song(&self, uri: &str) -> Option<String> {
         let from = |t: &crate::models::Track| t.album.as_ref().and_then(|a| image_url(&a.images));
@@ -199,6 +231,11 @@ impl GuiApp {
             HomeItem::Recent => crate::history::recent(&self.history, RECENT_SONGS)
                 .into_iter()
                 .map(|e| Card { title: e.name.clone(), subtitle: e.artists.join(", "), uri: e.uri.clone(), image: e.image.clone().or_else(|| self.cover_of_song(&e.uri)) })
+                .collect(),
+            HomeItem::Rediscover => self
+                .rediscover_picks
+                .iter()
+                .map(|t| Card { title: t.name.clone(), subtitle: t.artist_names(), uri: t.uri.clone(), image: t.album.as_ref().and_then(|a| image_url(&a.images)) })
                 .collect(),
             HomeItem::Mixes => self
                 .mixes
@@ -279,7 +316,7 @@ impl GuiApp {
                     }
                 }
                 // The song and the ones played before it, one after the other.
-                (CardEvent::Open | CardEvent::Play, HomeItem::Recent) => {
+                (CardEvent::Open | CardEvent::Play, HomeItem::Recent | HomeItem::Rediscover) => {
                     let uris = cards.iter().skip(i).map(|c| c.uri.clone()).collect();
                     actions.push(Action::Play(PlayTarget::Uris(uris)));
                 }

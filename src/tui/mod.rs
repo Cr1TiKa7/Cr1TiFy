@@ -430,6 +430,33 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
             }
             return Ok(Some(Msg::MixSource(std::sync::Arc::new(found))));
         }
+        Action::LoadRediscover { total } => {
+            let today = crate::release_radar::today();
+            let cached = crate::rediscover::load_cache();
+            if let Some((day, list)) = &cached
+                && *day == today
+            {
+                return Ok(Some(Msg::Rediscover(std::sync::Arc::new(list.clone()))));
+            }
+            let mut tracks = Vec::new();
+            let mut failed = false;
+            for offset in crate::rediscover::offsets(total, today) {
+                match client.saved_tracks(crate::rediscover::PAGE, offset).await {
+                    Ok(page) => tracks.extend(page.items.into_iter().map(|s| s.track)),
+                    Err(_) => {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if failed || tracks.is_empty() {
+                // Keep what an earlier day found rather than nothing.
+                tracks = cached.map(|c| c.1).unwrap_or_default();
+            } else {
+                crate::rediscover::save_cache(today, &tracks);
+            }
+            return Ok(Some(Msg::Rediscover(std::sync::Arc::new(tracks))));
+        }
         Action::SaveMix { name, uris } => {
             let list = client.create_playlist(&name, false, Some("Made by Cr1TiFy from what you listen to")).await?;
             if let Some(id) = list.id.as_deref() {

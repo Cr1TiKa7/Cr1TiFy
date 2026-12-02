@@ -10,6 +10,8 @@ pub(super) enum HomeItem {
     NowPlaying,
     /// The songs played last, from the history of the window.
     Recent,
+    /// Liked songs that were not played for a long time.
+    Rediscover,
     Radar,
     /// Mixes of our own, made from the genres the user listens to.
     Mixes,
@@ -21,9 +23,10 @@ pub(super) enum HomeItem {
 }
 
 impl HomeItem {
-    pub const ALL: [HomeItem; 9] = [
+    pub const ALL: [HomeItem; 10] = [
         HomeItem::NowPlaying,
         HomeItem::Recent,
+        HomeItem::Rediscover,
         HomeItem::Radar,
         HomeItem::Mixes,
         HomeItem::Playlists,
@@ -37,6 +40,7 @@ impl HomeItem {
         match self {
             HomeItem::NowPlaying => "now-playing",
             HomeItem::Recent => "recent",
+            HomeItem::Rediscover => "rediscover",
             HomeItem::Radar => "new-releases",
             HomeItem::Mixes => "mixes",
             HomeItem::Playlists => "playlists",
@@ -51,6 +55,7 @@ impl HomeItem {
         match self {
             HomeItem::NowPlaying => "Now playing",
             HomeItem::Recent => "Recently played",
+            HomeItem::Rediscover => "Rediscover",
             HomeItem::Radar => "New releases",
             HomeItem::Mixes => "Made for you",
             HomeItem::Playlists => "Your playlists",
@@ -106,6 +111,7 @@ impl HomeLayout {
                 let anchor = match item {
                     HomeItem::Mixes => Some(HomeItem::Radar),
                     HomeItem::Recent => Some(HomeItem::NowPlaying),
+                    HomeItem::Rediscover => Some(HomeItem::Recent),
                     _ => None,
                 };
                 let after = anchor.and_then(|a| items.iter().position(|(i, _)| *i == a));
@@ -213,7 +219,7 @@ artists
 !top-artists
 !top-tracks
 ");
-        assert_eq!(order(&layout)[..5], ["now-playing", "recent", "new-releases", "mixes", "playlists"]);
+        assert_eq!(order(&layout)[..6], ["now-playing", "recent", "rediscover", "new-releases", "mixes", "playlists"]);
         assert!(layout.shows(HomeItem::Mixes));
     }
 

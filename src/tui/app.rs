@@ -131,6 +131,8 @@ pub enum Action {
     /// Reads the start of these playlists (ID and name) for the mixes, or takes yesterday's
     /// copy of them.
     LoadMixSource { playlists: Vec<(String, String)> },
+    /// Reads a few pages of older liked songs for the "Rediscover" row (`total` liked songs).
+    LoadRediscover { total: u32 },
     /// Saves the songs of one of our own mixes as a new playlist of the user.
     SaveMix { name: String, uris: Vec<String> },
 }
@@ -185,6 +187,7 @@ pub enum Msg {
     Stats(std::sync::Arc<Stats>),
     /// The start of the user's playlists, the base of the mixes.
     MixSource(std::sync::Arc<Vec<crate::mixes::SourcePlaylist>>),
+    Rediscover(std::sync::Arc<Vec<Track>>),
     /// A media key of the keyboard was pressed.
     Media(MediaKey),
     /// The statistics need a permission the login does not have yet.
@@ -334,6 +337,8 @@ pub struct App {
     pub stats: StatsState,
     /// The start of the user's playlists, once read (see [`crate::mixes`]).
     pub mix_source: Option<std::sync::Arc<Vec<crate::mixes::SourcePlaylist>>>,
+    /// Older liked songs the "Rediscover" row picks from, besides the newest ones.
+    pub rediscover: Option<std::sync::Arc<Vec<Track>>>,
     /// The artist page that is open, or was opened last.
     pub artist: Option<ArtistView>,
     pub search_input: String,
@@ -391,6 +396,7 @@ impl App {
             releases: Vec::new(),
             stats: StatsState::Idle,
             mix_source: None,
+            rediscover: None,
             artist: None,
             search_input: String::new(),
             suggestions: None,
@@ -1140,6 +1146,7 @@ impl App {
             }
             Msg::Stats(stats) => self.stats = StatsState::Ready(stats),
             Msg::MixSource(list) => self.mix_source = Some(list),
+            Msg::Rediscover(list) => self.rediscover = Some(list),
             // The window turns the media keys into actions itself.
             Msg::Media(_) => {}
             Msg::ArtistLoaded { id, tracks, albums } => {

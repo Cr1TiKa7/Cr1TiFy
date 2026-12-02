@@ -74,10 +74,15 @@ fn artist_ids(t: &Track) -> impl Iterator<Item = &str> {
 
 /// A small deterministic random generator (splitmix64): the daily mix of a day is always the
 /// same one, and another one the next day.
-struct Day(u64);
+pub(crate) struct Day(pub(crate) u64);
 
 impl Day {
-    fn next(&mut self) -> f64 {
+    /// The generator of a day number: the same sequence all day, another one tomorrow.
+    pub(crate) fn of(day: u64, salt: u64) -> Self {
+        Day(day.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ salt)
+    }
+
+    pub(crate) fn next(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);

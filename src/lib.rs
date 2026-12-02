@@ -20,6 +20,7 @@ pub mod gui;
 pub mod lyrics;
 pub mod mixes;
 pub mod release_radar;
+pub mod rediscover;
 pub mod history;
 pub mod stats;
 pub mod models;
