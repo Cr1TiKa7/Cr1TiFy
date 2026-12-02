@@ -188,10 +188,11 @@ const HOOK: &str = r#"(() => {
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -2; limiter.knee.value = 0; limiter.ratio.value = 20;
     limiter.attack.value = 0.003; limiter.release.value = 0.12;
-    pre.connect(filters[0]);
-    filters.forEach((n, i) => { if (i) filters[i - 1].connect(n); });
-    filters[filters.length - 1].connect(limiter);
-    limiter.connect(ctx.destination);
+    // Loudness balance: a gentle compressor over the whole sound. The browser adds make-up
+    // gain itself, so quiet parts come up while loud ones stay where they are.
+    const leveler = ctx.createDynamicsCompressor();
+    const levels = [null, { t: -26, k: 24, r: 3 }, { t: -32, k: 20, r: 5 }, { t: -40, k: 12, r: 9 }];
+    leveler.attack.value = 0.02; leveler.release.value = 0.3;
     let on = null, last = '', wantSink = null;
     const useSink = async () => {
       try {
@@ -208,13 +209,23 @@ const HOOK: &str = r#"(() => {
         answer('output', String(e && e.message || e));
       }
     };
-    const route = enabled => {
-      if (enabled === on) return;
-      on = enabled;
+    // The chain is built from what is switched on: equalizer, loudness balance, limiter. With
+    // nothing on, the audio goes straight to the speakers.
+    const route = (eq, level, lim) => {
+      const key = [eq, level, lim].join();
+      if (key === on) return;
+      on = key;
       src.disconnect();
-      src.connect(enabled ? pre : ctx.destination);
+      [pre, ...filters, leveler, limiter].forEach(n => { try { n.disconnect(); } catch (e) {} });
+      const nodes = [];
+      if (eq) nodes.push(pre, ...filters);
+      if (level) nodes.push(leveler);
+      if (eq || lim) nodes.push(limiter);
+      let prev = src;
+      nodes.forEach(n => { prev.connect(n); prev = n; });
+      prev.connect(ctx.destination);
     };
-    route(false);
+    route(false, 0, false);
     const poll = () => fetch(eqUrl, { cache: 'no-store' }).then(r => r.json()).then(s => {
       if ((s.output || '') !== wantSink) { wantSink = s.output || ''; useSink(); }
       const key = JSON.stringify(s);
@@ -222,8 +233,14 @@ const HOOK: &str = r#"(() => {
         last = key;
         pre.gain.setTargetAtTime(Math.pow(10, s.preamp / 20), ctx.currentTime, 0.03);
         filters.forEach((n, i) => n.gain.setTargetAtTime(s.gains[i] || 0, ctx.currentTime, 0.03));
-        route(!!s.enabled);
-        send({ eq: s.enabled ? s.preset : 'off' });
+        const lv = levels[s.leveling | 0];
+        if (lv) {
+          leveler.threshold.setTargetAtTime(lv.t, ctx.currentTime, 0.03);
+          leveler.knee.setTargetAtTime(lv.k, ctx.currentTime, 0.03);
+          leveler.ratio.setTargetAtTime(lv.r, ctx.currentTime, 0.03);
+        }
+        route(!!s.enabled, lv ? 1 : 0, !!s.limiter);
+        send({ eq: s.enabled ? s.preset : 'off', leveling: s.leveling | 0, limiter: !!s.limiter });
       }
     }).catch(() => {});
     poll();

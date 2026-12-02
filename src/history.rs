@@ -83,7 +83,7 @@ impl Tracker {
     pub fn finish(&mut self, now_secs: u64) -> Option<Entry> {
         let c = self.current.take()?;
         let needed = MIN_PLAY_MS.min(c.duration_ms / 2).max(5_000);
-        (c.listened_ms >= needed).then(|| Entry {
+        (c.listened_ms >= needed).then_some(Entry {
             ts: now_secs,
             uri: c.uri,
             name: c.name,

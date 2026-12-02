@@ -33,11 +33,21 @@ pub struct Settings {
     /// The name of the preset these values came from, so the window can show it.
     #[serde(default)]
     pub preset: String,
+    /// Loudness balance: 0 is off, 1 to 3 make quiet and loud parts more alike (a compressor
+    /// that works on the whole sound, whether the equalizer is on or not).
+    #[serde(default)]
+    pub leveling: u8,
+    /// Keeps peaks from clipping. It is always on while the equalizer is on.
+    #[serde(default)]
+    pub limiter: bool,
 }
+
+/// The names of the loudness balance steps, indexed by [`Settings::leveling`].
+pub const LEVELING: [&str; 4] = ["Off", "Light", "Medium", "Strong"];
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { enabled: false, preamp: 0.0, gains: [0.0; 10], preset: "Flat".into() }
+        Self { enabled: false, preamp: 0.0, gains: [0.0; 10], preset: "Flat".into(), leveling: 0, limiter: false }
     }
 }
 
@@ -49,12 +59,13 @@ impl Settings {
         }
         self.preamp = clamp(self.preamp);
         self.gains = self.gains.map(clamp);
+        self.leveling = self.leveling.min(LEVELING.len() as u8 - 1);
         self
     }
 
     /// The values of `preset`, switched on.
     pub fn with_preset(&self, preset: &Preset) -> Self {
-        Self { enabled: self.enabled, preamp: preset.preamp, gains: preset.gains, preset: preset.name.clone() }.clamped()
+        Self { enabled: self.enabled, preamp: preset.preamp, gains: preset.gains, preset: preset.name.clone(), leveling: self.leveling, limiter: self.limiter }.clamped()
     }
 }
 
@@ -198,7 +209,8 @@ mod tests {
 
     #[test]
     fn settings_are_clamped_and_cleaned() {
-        let s = Settings { enabled: true, preamp: 40.0, gains: [99.0, -99.0, f32::NAN, f32::INFINITY, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], preset: "x".into() }.clamped();
+        let s = Settings { enabled: true, preamp: 40.0, gains: [99.0, -99.0, f32::NAN, f32::INFINITY, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], preset: "x".into(), leveling: 9, ..Settings::default() }.clamped();
+        assert_eq!(s.leveling, 3);
         assert_eq!((s.preamp, s.gains[0], s.gains[1], s.gains[2], s.gains[3], s.gains[4]), (12.0, 12.0, -12.0, 0.0, 0.0, 1.0));
     }
 
@@ -213,7 +225,7 @@ mod tests {
     #[test]
     fn user_presets_are_saved_replaced_and_reloaded() {
         let dir = temp_dir("presets");
-        let settings = Settings { enabled: true, preamp: -2.0, gains: [1.0; 10], preset: String::new() };
+        let settings = Settings { enabled: true, preamp: -2.0, gains: [1.0; 10], preset: String::new(), ..Settings::default() };
         let mut presets = Vec::new();
         upsert_preset(&mut presets, "Mine", &settings).unwrap();
         let louder = Settings { gains: [3.0; 10], ..settings.clone() };
@@ -243,6 +255,20 @@ mod tests {
         let names: Vec<&str> = presets.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Ok", "Wild"]);
         assert_eq!(presets[1].gains[0], 12.0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn old_files_without_the_new_fields_still_load_and_presets_keep_them() {
+        let dir = temp_dir("old");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("eq.json"), r#"{"enabled":true,"preamp":-1.0,"gains":[1,1,1,1,1,1,1,1,1,1],"preset":"Rock"}"#).unwrap();
+        let s = load_settings(&dir);
+        assert!(s.enabled && s.leveling == 0 && !s.limiter);
+        let balanced = Settings { leveling: 2, limiter: true, ..s };
+        let flat = built_in_presets().remove(0);
+        let after = balanced.with_preset(&flat);
+        assert_eq!((after.leveling, after.limiter), (2, true), "a preset changes the tone, not the balance");
         fs::remove_dir_all(&dir).unwrap();
     }
 

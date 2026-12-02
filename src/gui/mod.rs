@@ -2363,7 +2363,7 @@ mod tests {
             frame(&mut gui, &ctx);
         }
         // Changes reach the shared state at once and the disk after a moment.
-        gui.set_eq_settings(Settings { enabled: true, preamp: -3.0, gains: [4.0; 10], preset: "Custom".into() });
+        gui.set_eq_settings(Settings { enabled: true, preamp: -3.0, gains: [4.0; 10], preset: "Custom".into(), ..Settings::default() });
         gui.flush_eq();
         assert!(!dir.join("eq.json").exists(), "not yet, the value may still change");
         gui.eq_dirty = Some(Instant::now() - Duration::from_secs(2));

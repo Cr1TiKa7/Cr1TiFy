@@ -4,7 +4,7 @@
 //! the last change.
 
 use super::*;
-use crate::equalizer::{self, BANDS, MAX_DB, Preset, Settings};
+use crate::equalizer::{self, BANDS, LEVELING, MAX_DB, Preset, Settings};
 
 /// How long after the last change the values are written to disk.
 const SAVE_AFTER: Duration = Duration::from_millis(600);
@@ -91,6 +91,23 @@ impl GuiApp {
             None => "Custom".to_owned(),
         };
         let muted = self.theme.color(&["muted"], Color32::GRAY);
+
+        // Loudness balance and limiter work on their own, the equalizer does not have to be on.
+        ui.horizontal(|ui| {
+            ui.label("Loudness balance");
+            egui::ComboBox::from_id_salt("leveling").selected_text(LEVELING[settings.leveling as usize]).width(90.0).show_ui(ui, |ui| {
+                for (level, name) in LEVELING.iter().enumerate() {
+                    if ui.selectable_label(settings.leveling as usize == level, *name).clicked() {
+                        settings.leveling = level as u8;
+                        ui.close();
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.checkbox(&mut settings.limiter, "Limiter").on_hover_text("Keeps loud peaks from clipping");
+        });
+        ui.label(rich("Loudness balance evens out quiet and loud parts, for late evenings or a noisy room.", 11.0, muted));
+        ui.add_space(10.0);
 
         ui.horizontal(|ui| {
             ui.checkbox(&mut settings.enabled, "Equalizer");
