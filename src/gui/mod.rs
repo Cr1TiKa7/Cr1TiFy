@@ -1552,10 +1552,10 @@ impl GuiApp {
     }
 
     fn icon_button(&self, ui: &mut egui::Ui, icon: Icon, size: f32, active: bool) -> egui::Response {
-        let (rect, resp) = ui.allocate_exact_size(vec2(size + 8.0, size + 8.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(size + 2.0 * ICON_MARGIN, size + 2.0 * ICON_MARGIN), Sense::click());
         let classes: &[&str] = if active { &["icon", "active"] } else { &["icon"] };
         let color = self.theme.style(classes, resp.hovered()).color.unwrap_or(Color32::WHITE);
-        icons::paint(ui.painter(), rect.shrink(4.0), icon, color, active);
+        icons::paint(ui.painter(), rect.shrink(ICON_MARGIN), icon, color, active);
         resp
     }
 
@@ -1760,17 +1760,24 @@ impl GuiApp {
         let mut actions = Vec::new();
         let area = ui.max_rect();
         let mid = area.center().y;
-        let top = Rect::from_center_size(pos2(area.center().x, mid - 22.0), vec2(area.width(), 18.0));
+        // The slider spans exactly the visible icons below it: each icon cell has a 4px
+        // margin that is not painted, so the rail starts and ends at the glyph edges.
+        let icons = if self.app.current_track().is_some() { 4.0 } else { 3.0 };
+        let span = icons * ICON_CELL + (icons - 1.0) * ICON_GAP - 2.0 * ICON_MARGIN;
+        let top = Rect::from_min_max(
+            pos2(area.left(), mid - 22.0 - 9.0),
+            pos2(area.right() - ICON_MARGIN, mid - 22.0 + 9.0),
+        );
         ui.scope_builder(UiBuilder::new().max_rect(top).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
             if let Some(vol) = self.app.volume()
-                && let Some(v) = self.slider(ui, vol as f64, 100.0, area.width().min(VOLUME_WIDTH))
+                && let Some(v) = self.slider(ui, vol as f64, 100.0, span.min(top.width()))
             {
                 actions.extend(self.app.set_volume_to(v as u8));
             }
         });
         let row = Rect::from_center_size(pos2(area.center().x, mid + 20.0), vec2(area.width(), 30.0));
         ui.scope_builder(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = ICON_GAP;
             if self.app.current_track().is_some() {
                 let liked = self.app.is_current_liked();
                 let heart = self.icon_button(ui, Icon::Heart, 20.0, liked);
@@ -1951,8 +1958,10 @@ fn shortcut_actions(app: &mut App, pressed: &dyn Fn(egui::Key, bool) -> bool) ->
     actions
 }
 
-/// Width of the volume slider in the player bar.
-const VOLUME_WIDTH: f32 = 110.0;
+/// Icon buttons in the player bar: 20px glyph, 4px unpainted margin on each side, 6px gap.
+const ICON_MARGIN: f32 = 4.0;
+const ICON_CELL: f32 = 20.0 + 2.0 * ICON_MARGIN;
+const ICON_GAP: f32 = 6.0;
 const TOAST_SECS: f32 = 4.0;
 const TOAST_ERROR_SECS: f32 = 8.0;
 
