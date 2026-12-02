@@ -914,18 +914,7 @@ impl GuiApp {
         let text = th.color(&["body"], Color32::WHITE);
         let mut actions = Vec::new();
 
-        let brand = self.brand_texture(ui.ctx());
-        let logo = Rect::from_min_size(rect.min + vec2(18.0, 18.0), vec2(34.0, 34.0));
-        egui::Image::new(&brand).fit_to_exact_size(logo.size()).paint_at(ui, logo);
-        ui.painter().text(
-            pos2(logo.right() + 12.0, logo.center().y),
-            Align2::LEFT_CENTER,
-            "Cr1TiFy",
-            FontId::proportional(19.0),
-            th.color(&["title"], text),
-        );
-
-        let nav = Rect::from_min_max(rect.min + vec2(0.0, 72.0), pos2(rect.right(), rect.bottom() - 64.0));
+        let nav = Rect::from_min_max(rect.min + vec2(0.0, 16.0), pos2(rect.right(), rect.bottom() - 64.0));
         ui.scope_builder(UiBuilder::new().max_rect(nav), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             let current = section(self.app.tab);
