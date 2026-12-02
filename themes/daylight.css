@@ -54,5 +54,6 @@
 
 .input       { background: #ececec; color: var(--text); border-radius: 22px; }
 .popup       { background: #ffffff; color: var(--text); border-radius: 8px; }
+.toast       { background: #ffffff; border-color: rgba(0, 0, 0, 0.14); }
 .status      { color: var(--accent); }
 .status.error { color: #c62828; }

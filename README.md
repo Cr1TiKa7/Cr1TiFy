@@ -91,6 +91,15 @@ cargo run --features gui --bin cr1tify-gui
 cargo run --features gui --bin cr1tify-gui -- --theme synthwave
 ```
 
+For daily use build the release version once. It has the app icon, no console window (a startup error such as a missing login shows in a message box) and starts faster:
+
+```powershell
+cargo build --release --features gui
+.	argetelease\cr1tify-gui.exe
+```
+
+Notices ("Built-in player ready", errors) appear as a small pill above the player bar and fade out after a few seconds; a click dismisses them.
+
 A native window built with egui, laid out like the Spotify desktop client: a sidebar (Home, Search, Your Library, your playlists, settings, your name), tabs and a grid of cover cards in the middle, a player bar at the bottom. It shares its state and API calls with the terminal UI. The `gui` feature is optional so that the CLI and the terminal UI stay quick to build. Install it with `cargo install --path . --features gui`.
 
 ### Built-in player (works without the Spotify app)

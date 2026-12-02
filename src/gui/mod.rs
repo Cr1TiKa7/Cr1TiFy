@@ -72,6 +72,7 @@ pub fn run(client: Client, theme: Option<&str>, built_in_player: bool) -> Result
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cr1TiFy")
+            .with_icon(window_icon())
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([760.0, 480.0]),
         ..Default::default()
@@ -86,6 +87,13 @@ pub fn run(client: Client, theme: Option<&str>, built_in_player: bool) -> Result
         }),
     )
     .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
+}
+
+/// The icon of the window and the task bar. The same picture is in the .exe (see build.rs).
+fn window_icon() -> egui::IconData {
+    let image = image::load_from_memory(include_bytes!("../../assets/icon.png")).expect("the icon is a valid PNG").into_rgba8();
+    let (width, height) = image.dimensions();
+    egui::IconData { rgba: image.into_raw(), width, height }
 }
 
 /// Finds the theme `wanted` by name, or loads it as a file. Returns its index.
@@ -373,6 +381,8 @@ struct GuiApp {
     /// The library tab the sidebar entry leads back to.
     library_tab: Tab,
     show_settings: bool,
+    /// The notice being shown and since when, to remove it after a while.
+    toast_since: Option<((String, bool), Instant)>,
     /// The page URL of the built-in player, once its server listens.
     player_url: Option<std::sync::mpsc::Receiver<String>>,
     /// The hidden web view that plays the audio. Must live as long as the window.
@@ -408,6 +418,7 @@ impl GuiApp {
             theme_dirty: true,
             library_tab: Tab::Playlists,
             show_settings: false,
+            toast_since: None,
             player_url: None,
             player_view: None,
         };
@@ -799,18 +810,64 @@ impl GuiApp {
                 _ => self.draw_cards(ui),
             }
         });
-        // Status line at the bottom of the content.
-        if let Some(status) = &self.app.status {
-            let classes: &[&str] = if status.error { &["status", "error"] } else { &["status"] };
-            let color = th.style(classes, false).color.unwrap_or(Color32::LIGHT_GRAY);
-            ui.painter().text(
-                pos2(inner.left(), rect.bottom() - 12.0),
-                Align2::LEFT_BOTTOM,
-                &status.text,
-                FontId::proportional(13.0),
-                color,
-            );
+        self.draw_toast(ui, rect);
+    }
+
+    /// Fade factor of the notice at `now` (0 to 1), or `None` when there is none. A notice
+    /// shows for a few seconds, errors for longer, and then removes itself.
+    fn toast_alpha(&mut self, now: Instant) -> Option<f32> {
+        let Some(status) = &self.app.status else {
+            self.toast_since = None;
+            return None;
+        };
+        let key = (status.text.clone(), status.error);
+        let since = match &self.toast_since {
+            Some((k, t)) if *k == key => *t,
+            _ => {
+                self.toast_since = Some((key, now));
+                now
+            }
+        };
+        let age = now.saturating_duration_since(since).as_secs_f32();
+        let ttl = if status.error { TOAST_ERROR_SECS } else { TOAST_SECS };
+        if age >= ttl {
+            self.app.status = None;
+            self.toast_since = None;
+            return None;
         }
+        Some((age / 0.15).min(1.0).min((ttl - age) / 0.4).clamp(0.0, 1.0))
+    }
+
+    /// The notice as a pill centered above the player bar. A click dismisses it.
+    fn draw_toast(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let Some(alpha) = self.toast_alpha(Instant::now()) else { return };
+        let Some(status) = self.app.status.clone() else { return };
+        let th = self.theme.clone();
+        let classes: &[&str] = if status.error { &["status", "error"] } else { &["status"] };
+        let color = th.style(classes, false).color.unwrap_or(Color32::LIGHT_GRAY);
+        let toast = th.style(&["toast"], false);
+        let galley = ui.painter().layout_no_wrap(status.text, FontId::proportional(13.0), color.gamma_multiply(alpha));
+        let size = vec2((galley.size().x + 36.0).min(area.width() - 40.0), 34.0);
+        // Slides up a few pixels while it fades in.
+        let lift = (1.0 - alpha) * 6.0;
+        let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 16.0 - size.y / 2.0 + lift), size);
+        let painter = ui.painter();
+        let fill = match toast.background {
+            Some(Fill::Solid(c)) => c,
+            Some(Fill::Gradient(top, _)) => top,
+            None => Color32::from_black_alpha(200),
+        };
+        painter.rect_filled(rect, ROUND, fill.gamma_multiply(alpha));
+        if let Some(border) = toast.border_color {
+            painter.rect_stroke(rect, ROUND, Stroke::new(1.0, border.gamma_multiply(alpha)), egui::StrokeKind::Inside);
+        }
+        let clip = painter.with_clip_rect(rect.shrink2(vec2(14.0, 0.0)));
+        clip.galley(pos2(rect.left() + 18.0, rect.center().y - galley.size().y / 2.0), galley, color);
+        let resp = ui.interact(rect, ui.scope_id().with("toast"), Sense::click());
+        if resp.clicked() {
+            self.app.status = None;
+        }
+        ui.ctx().request_repaint();
     }
 
     fn draw_tab_strip(&mut self, ui: &mut egui::Ui) {
@@ -1565,6 +1622,9 @@ fn shortcut_actions(app: &mut App, pressed: &dyn Fn(egui::Key, bool) -> bool) ->
     actions
 }
 
+const TOAST_SECS: f32 = 4.0;
+const TOAST_ERROR_SECS: f32 = 8.0;
+
 /// The horizontal line all icons of the player bar sit on: a little above the bar's middle,
 /// because the position slider takes the space below the controls.
 fn icon_line(bar: Rect) -> f32 {
@@ -1802,6 +1862,39 @@ mod tests {
         let up = shortcut_actions(&mut app, &only(egui::Key::ArrowUp, true));
         assert_eq!(up.len(), 1);
         assert_eq!(app.volume(), Some((before + 5).min(100)));
+    }
+
+    #[test]
+    fn the_window_icon_decodes() {
+        let icon = window_icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        // The corners are transparent (rounded square), the middle is not.
+        assert_eq!(icon.rgba[3], 0);
+        assert_eq!(icon.rgba[(128 * 256 + 128) * 4 + 3], 255);
+    }
+
+    #[tokio::test]
+    async fn a_notice_fades_in_and_removes_itself() {
+        let mut gui = gui();
+        let t0 = Instant::now();
+        assert_eq!(gui.toast_alpha(t0), None);
+        gui.app.apply(Msg::Notice("hello".into()));
+        assert_eq!(gui.toast_alpha(t0), Some(0.0));
+        assert_eq!(gui.toast_alpha(t0 + Duration::from_secs(1)), Some(1.0));
+        // Errors stay longer than plain notices.
+        let late = t0 + Duration::from_secs_f32(TOAST_SECS + 0.1);
+        assert_eq!(gui.toast_alpha(late), None);
+        assert!(gui.app.status.is_none());
+        gui.app.apply(Msg::Error("boom".into()));
+        assert!(gui.toast_alpha(late).is_some());
+        assert!(gui.toast_alpha(late + Duration::from_secs_f32(TOAST_ERROR_SECS)).is_none());
+        assert!(gui.app.status.is_none());
+        // A new text restarts the timer.
+        gui.app.apply(Msg::Notice("one".into()));
+        gui.toast_alpha(late);
+        gui.app.apply(Msg::Notice("two".into()));
+        assert_eq!(gui.toast_alpha(late + Duration::from_secs(3)), Some(0.0));
     }
 
     fn gui() -> GuiApp {
