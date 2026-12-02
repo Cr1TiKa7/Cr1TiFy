@@ -219,6 +219,12 @@ pub fn weekday(days: i64) -> &'static str {
     ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days.rem_euclid(7) as usize]
 }
 
+/// 0 for Monday to 6 for Sunday.
+pub fn weekday_index(days: i64) -> usize {
+    // 1970-01-01 was a Thursday.
+    (days + 3).rem_euclid(7) as usize
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Top {
     pub name: String,
@@ -241,6 +247,8 @@ pub struct Summary {
     pub days: Vec<(i64, u64)>,
     /// Listening time by hour of the day (local time).
     pub hours: [u64; 24],
+    /// Listening time by weekday (Monday first) and hour of the day (local time).
+    pub week: [[u64; 24]; 7],
     pub tracks: Vec<Top>,
     pub artists: Vec<Top>,
 }
@@ -269,6 +277,7 @@ pub fn summarize(entries: &[Entry], now: u64, offset: i64, from: u64, limit: usi
         summary.listened_ms += e.listened_ms;
         let hour = ((e.ts as i64 + offset).rem_euclid(86_400) / 3600) as usize;
         summary.hours[hour] += e.listened_ms;
+        summary.week[weekday_index(local_day(e.ts, offset))][hour] += e.listened_ms;
         let t = tracks.entry(&e.uri).or_insert_with(|| Top {
             name: e.name.clone(),
             detail: e.artists.join(", "),
@@ -301,6 +310,87 @@ pub fn summarize(entries: &[Entry], now: u64, offset: i64, from: u64, limit: usi
     summary
 }
 
+/// One calendar year of listening.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct YearReview {
+    pub year: i64,
+    pub plays: usize,
+    pub listened_ms: u64,
+    /// Days of the year with at least one play.
+    pub active_days: u32,
+    /// The most days in a row with a play.
+    pub longest_streak: u32,
+    /// The day with the most listening: day number and time.
+    pub busiest_day: Option<(i64, u64)>,
+    /// Listening time per month, January first.
+    pub months: [u64; 12],
+    /// The hour of the day with the most listening.
+    pub peak_hour: Option<usize>,
+    /// Artists heard for the first time this year. Only known when the history began before
+    /// the year: otherwise every artist would count as new.
+    pub new_artists: Option<usize>,
+    pub tracks: Vec<Top>,
+    pub artists: Vec<Top>,
+}
+
+fn year_of_ts(ts: u64, offset: i64) -> i64 {
+    civil_from_days(local_day(ts, offset)).0
+}
+
+/// The years the history has plays in, the newest first.
+pub fn years(entries: &[Entry], offset: i64) -> Vec<i64> {
+    let mut years: Vec<i64> = entries.iter().map(|e| year_of_ts(e.ts, offset)).collect();
+    years.sort_unstable_by(|a, b| b.cmp(a));
+    years.dedup();
+    years
+}
+
+/// What the history says about one year.
+pub fn year_review(entries: &[Entry], year: i64, offset: i64, limit: usize) -> YearReview {
+    let of_year: Vec<Entry> = entries.iter().filter(|e| year_of_ts(e.ts, offset) == year).cloned().collect();
+    let mut review = YearReview { year, ..YearReview::default() };
+    if of_year.is_empty() {
+        return review;
+    }
+    let ranked = summarize(&of_year, 0, offset, 0, limit);
+    review.plays = ranked.plays;
+    review.listened_ms = ranked.listened_ms;
+    review.tracks = ranked.tracks;
+    review.artists = ranked.artists;
+    review.peak_hour = ranked.hours.iter().enumerate().filter(|(_, ms)| **ms > 0).max_by_key(|(h, ms)| (**ms, std::cmp::Reverse(*h))).map(|(h, _)| h);
+
+    let mut per_day: HashMap<i64, u64> = HashMap::new();
+    for e in &of_year {
+        *per_day.entry(local_day(e.ts, offset)).or_default() += e.listened_ms;
+        let (_, month, _) = civil_from_days(local_day(e.ts, offset));
+        review.months[month as usize - 1] += e.listened_ms;
+    }
+    review.active_days = per_day.len() as u32;
+    review.busiest_day = per_day.iter().map(|(d, ms)| (*d, *ms)).max_by_key(|(d, ms)| (*ms, std::cmp::Reverse(*d)));
+    let mut days: Vec<i64> = per_day.keys().copied().collect();
+    days.sort_unstable();
+    let mut run = 0;
+    let mut previous = i64::MIN;
+    for d in days {
+        run = if d == previous + 1 { run + 1 } else { 1 };
+        previous = d;
+        review.longest_streak = review.longest_streak.max(run);
+    }
+
+    let first_ts = entries.iter().map(|e| e.ts).min().unwrap_or(0);
+    if year_of_ts(first_ts, offset) < year {
+        let mut first_heard: HashMap<&str, u64> = HashMap::new();
+        for e in entries {
+            for a in &e.artists {
+                let at = first_heard.entry(a.as_str()).or_insert(e.ts);
+                *at = (*at).min(e.ts);
+            }
+        }
+        review.new_artists = Some(first_heard.values().filter(|ts| year_of_ts(**ts, offset) == year).count());
+    }
+    review
+}
+
 /// "3 h 20 min", "45 min", "less than a minute".
 pub fn format_listening(ms: u64) -> String {
     let minutes = ms / 60_000;
@@ -315,6 +405,69 @@ pub fn format_listening(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn play(ts: u64, uri: &str, artist: &str, listened_ms: u64) -> Entry {
+        Entry {
+            ts,
+            uri: uri.into(),
+            name: uri.into(),
+            artists: vec![artist.into()],
+            album: String::new(),
+            duration_ms: 200_000,
+            listened_ms,
+            image: None,
+        }
+    }
+
+    /// Unix seconds of a calendar day at 12:00 UTC.
+    fn at(year: i64, month: i64, day: i64) -> u64 {
+        // days_from_civil lives in release_radar, but history has its own inverse: search for it.
+        (0..40_000i64).find(|d| civil_from_days(*d) == (year, month as u32, day as u32)).unwrap() as u64 * 86_400 + 43_200
+    }
+
+    #[test]
+    fn the_week_grid_puts_time_on_weekday_and_hour() {
+        // 2026-12-02 was a Wednesday.
+        let ts = at(2026, 12, 2) + 3600 * 6;
+        let summary = summarize(&[play(ts, "a", "x", 60_000)], ts, 0, 0, 5);
+        assert_eq!(weekday_index(local_day(ts, 0)), 2);
+        assert_eq!(summary.week[2][18], 60_000);
+        assert_eq!(summary.week.iter().flatten().sum::<u64>(), 60_000);
+        assert_eq!(weekday_index(0), 3, "1970-01-01 was a Thursday");
+    }
+
+    #[test]
+    fn a_year_review_counts_only_that_year() {
+        let entries = vec![
+            play(at(2025, 12, 31), "old", "Old Band", 100_000),
+            play(at(2026, 1, 1), "a", "Band A", 200_000),
+            play(at(2026, 1, 2), "a", "Band A", 200_000),
+            play(at(2026, 1, 3), "b", "Band B", 300_000),
+            play(at(2026, 3, 9), "a", "Band A", 50_000),
+            play(at(2026, 3, 9) + 10, "c", "Old Band", 50_000),
+        ];
+        assert_eq!(years(&entries, 0), vec![2026, 2025]);
+        let r = year_review(&entries, 2026, 0, 3);
+        assert_eq!(r.plays, 5);
+        assert_eq!(r.listened_ms, 800_000);
+        assert_eq!(r.active_days, 4);
+        assert_eq!(r.longest_streak, 3, "1 to 3 January");
+        assert_eq!(r.busiest_day.unwrap().1, 300_000);
+        assert_eq!(r.months[0], 700_000);
+        assert_eq!(r.months[2], 100_000);
+        assert_eq!(r.artists[0].name, "Band A");
+        assert_eq!(r.tracks[0].uri, "a");
+        assert_eq!(r.peak_hour, Some(12));
+        // Band A and B were new in 2026, Old Band was heard in 2025 already.
+        assert_eq!(r.new_artists, Some(2));
+        assert_eq!(year_review(&entries, 2024, 0, 3).plays, 0);
+    }
+
+    #[test]
+    fn new_artists_are_unknown_when_the_history_starts_in_that_year() {
+        let entries = vec![play(at(2026, 5, 1), "a", "A", 60_000)];
+        assert_eq!(year_review(&entries, 2026, 0, 3).new_artists, None);
+    }
 
     #[test]
     fn every_account_has_its_own_file_and_the_old_one_goes_to_the_first() {

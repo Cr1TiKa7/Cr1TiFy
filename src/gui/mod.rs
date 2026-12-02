@@ -31,6 +31,7 @@ mod quick_view;
 mod search_view;
 mod theme_import;
 mod stats_view;
+mod year_view;
 mod titlebar;
 mod update_view;
 pub mod theme;
@@ -676,6 +677,9 @@ struct GuiApp {
     history_tracker: crate::history::Tracker,
     history_tick: Instant,
     history_range: usize,
+    /// The year of the "Year" page (the newest one when none is picked), and its review.
+    year_pick: Option<i64>,
+    year_cache: Option<((i64, usize), std::sync::Arc<crate::history::YearReview>)>,
     /// The search field of the title bar and its suggestions.
     search: SearchBox,
     stats_page: StatsPage,
@@ -808,6 +812,8 @@ impl GuiApp {
             history_tracker: crate::history::Tracker::default(),
             history_tick: Instant::now(),
             history_range: 1,
+            year_pick: None,
+            year_cache: None,
             search: SearchBox::default(),
             stats_page: StatsPage::Overview,
             stats_range: crate::stats::Range::Months6,
@@ -3295,8 +3301,26 @@ mod tests {
             gui.app.stats = state;
             frame(&mut gui, &ctx);
         }
+        // The history pages draw with nothing noted and with plays of two years.
+        gui.show_stats = true;
+        for page in [stats_view::StatsPage::History, stats_view::StatsPage::Year] {
+            gui.stats_page = page;
+            frame(&mut gui, &ctx);
+        }
+        let entry = |ts: u64| crate::history::Entry { ts, uri: format!("spotify:track:{ts}"), name: "Song".into(), artists: vec!["Band".into()], album: String::new(), duration_ms: 200_000, listened_ms: 120_000, image: None };
+        gui.history = vec![entry(1_700_000_000), entry(1_735_000_000), entry(1_735_090_000)];
+        for page in [stats_view::StatsPage::History, stats_view::StatsPage::Year] {
+            gui.stats_page = page;
+            frame(&mut gui, &ctx);
+        }
+        gui.year_pick = Some(2023);
+        frame(&mut gui, &ctx);
+        assert_eq!(gui.year_cache.as_ref().map(|c| c.0 .0), Some(2023));
+        gui.year_pick = None;
+        gui.history.clear();
+        frame(&mut gui, &ctx);
         gui.app.apply(Msg::Stats(Arc::new(sample_stats())));
-        for page in [stats_view::StatsPage::Overview, stats_view::StatsPage::Wrapped] {
+        for page in [stats_view::StatsPage::Overview, stats_view::StatsPage::Wrapped, stats_view::StatsPage::Year, stats_view::StatsPage::History] {
             for range in crate::stats::Range::ALL {
                 gui.stats_page = page;
                 gui.stats_range = range;

@@ -19,6 +19,7 @@ const OFFICIAL_WRAPPED: &str = "https://www.spotify.com/wrapped/";
 pub(super) enum StatsPage {
     Overview,
     History,
+    Year,
     Wrapped,
 }
 
@@ -114,7 +115,7 @@ impl GuiApp {
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             self.draw_heading(ui, "Statistics", "Your top items from Spotify and your own listening history");
             ui.horizontal(|ui| {
-                for (page, label) in [(StatsPage::Overview, "Overview"), (StatsPage::History, "History"), (StatsPage::Wrapped, "Wrapped")] {
+                for (page, label) in [(StatsPage::Overview, "Overview"), (StatsPage::History, "History"), (StatsPage::Year, "Your year"), (StatsPage::Wrapped, "Wrapped")] {
                     if ui.selectable_label(self.stats_page == page, rich(label, 15.0, Color32::PLACEHOLDER)).clicked() {
                         self.stats_page = page;
                         self.wrapped_slide = 0;
@@ -124,6 +125,10 @@ impl GuiApp {
             ui.add_space(8.0);
             if self.stats_page == StatsPage::History {
                 self.draw_history_page(ui);
+                return;
+            }
+            if self.stats_page == StatsPage::Year {
+                self.draw_year_page(ui);
                 return;
             }
             match self.app.stats.clone() {
@@ -175,7 +180,7 @@ impl GuiApp {
         match self.stats_page {
             StatsPage::Overview => self.draw_overview(ui, &stats),
             StatsPage::Wrapped => self.draw_wrapped(ui, range),
-            StatsPage::History => {}
+            StatsPage::History | StatsPage::Year => {}
         }
     }
 

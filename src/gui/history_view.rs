@@ -73,6 +73,10 @@ impl GuiApp {
             ui.add_space(6.0);
             column_chart(ui, &hour_columns(&summary), accent, muted);
             ui.add_space(18.0);
+            ui.label(rich("Time of week", 20.0, title));
+            ui.add_space(6.0);
+            week_grid(ui, &summary.week, accent, muted);
+            ui.add_space(18.0);
 
             let half = ((ui.available_width() - 24.0) / 2.0).max(240.0);
             ui.horizontal_top(|ui| {
@@ -129,7 +133,7 @@ fn hour_columns(summary: &Summary) -> Vec<(String, u64)> {
 }
 
 /// Columns side by side, the tallest one fills the height. The labels sit under the columns.
-fn column_chart(ui: &mut egui::Ui, columns: &[(String, u64)], color: Color32, label: Color32) {
+pub(super) fn column_chart(ui: &mut egui::Ui, columns: &[(String, u64)], color: Color32, label: Color32) {
     let width = ui.available_width().min(760.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 150.0), Sense::hover());
     let max = columns.iter().map(|c| c.1).max().unwrap_or(0).max(1);
@@ -149,6 +153,42 @@ fn column_chart(ui: &mut egui::Ui, columns: &[(String, u64)], color: Color32, la
             painter.text(pos2(x + slot / 2.0, col.top() - 4.0), Align2::CENTER_BOTTOM, history::format_listening(*value), FontId::proportional(11.0), Color32::WHITE);
         }
     }
+}
+
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// Weekday against hour of the day: the darker the cell, the more listening. Hovering a cell
+/// says how much.
+fn week_grid(ui: &mut egui::Ui, grid: &[[u64; 24]; 7], color: Color32, label: Color32) {
+    let label_w = 34.0;
+    let width = ui.available_width().min(760.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 7.0 * 20.0 + 38.0), Sense::hover());
+    let cell_w = (width - label_w) / 24.0;
+    let max = grid.iter().flatten().copied().max().unwrap_or(0).max(1);
+    let painter = ui.painter();
+    let mut hovered = None;
+    for (d, row) in grid.iter().enumerate() {
+        let y = rect.top() + d as f32 * 20.0;
+        painter.text(pos2(rect.left(), y + 10.0), Align2::LEFT_CENTER, WEEKDAYS[d], FontId::proportional(11.0), label);
+        for (h, ms) in row.iter().enumerate() {
+            let cell = Rect::from_min_size(pos2(rect.left() + label_w + h as f32 * cell_w, y), vec2(cell_w - 2.0, 18.0));
+            let strength = *ms as f32 / max as f32;
+            let fill = if *ms == 0 { Color32::from_white_alpha(14) } else { color.gamma_multiply(0.25 + 0.75 * strength) };
+            painter.rect_filled(cell, 3.0, fill);
+            if resp.hover_pos().is_some_and(|p| cell.expand2(vec2(1.0, 1.0)).contains(p)) {
+                painter.rect_stroke(cell, 3.0, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Outside);
+                hovered = Some((d, h, *ms));
+            }
+        }
+    }
+    for h in (0..24).step_by(3) {
+        painter.text(pos2(rect.left() + label_w + h as f32 * cell_w + cell_w / 2.0, rect.top() + 7.0 * 20.0 + 4.0), Align2::CENTER_TOP, h.to_string(), FontId::proportional(11.0), label);
+    }
+    let note = match hovered {
+        Some((d, h, ms)) => format!("{} {h}:00  \u{b7}  {}", WEEKDAYS[d], history::format_listening(ms)),
+        None => "Hover a cell to see the time.".to_owned(),
+    };
+    painter.text(pos2(rect.left() + label_w, rect.bottom() - 2.0), Align2::LEFT_BOTTOM, note, FontId::proportional(11.0), label);
 }
 
 #[cfg(test)]
