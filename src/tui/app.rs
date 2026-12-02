@@ -351,6 +351,72 @@ impl App {
         }
     }
 
+    /// Highlights row `idx` of the current list, as a click would. Returns the action
+    /// that loads the next page if the row is close to the end.
+    pub fn select(&mut self, idx: usize) -> Vec<Action> {
+        let len = self.list_len();
+        *self.selection_mut() = idx.min(len.saturating_sub(1));
+        self.move_and_load(0)
+    }
+
+    /// Leaves an opened playlist or album.
+    pub fn go_back(&mut self) {
+        if self.in_detail_view() {
+            self.detail = None;
+        }
+    }
+
+    pub fn queue_selected(&mut self) -> Vec<Action> {
+        self.with_target(|t| Action::AddToQueue(t.uri.clone()))
+    }
+
+    pub fn like_selected(&mut self) -> Vec<Action> {
+        self.with_target(|t| Action::Like(t.uri.clone()))
+    }
+
+    pub fn unlike_selected(&mut self) -> Vec<Action> {
+        self.unlike_target()
+    }
+
+    /// Starts a search for the text in the search box. Empty input does nothing.
+    pub fn submit_search(&mut self) -> Vec<Action> {
+        self.search_editing = false;
+        let query = self.search_input.trim().to_owned();
+        if query.is_empty() { Vec::new() } else { vec![Action::Search(query)] }
+    }
+
+    /// Moves the playback position to `ms`, kept inside the track.
+    pub fn seek_to(&mut self, ms: u64) -> Vec<Action> {
+        let Some(track) = self.current_track() else {
+            return Vec::new();
+        };
+        let duration = track.duration_ms;
+        let target = if duration > 0 { ms.min(duration.saturating_sub(1000)) } else { ms };
+        self.set_progress(target);
+        vec![Action::Seek(target)]
+    }
+
+    /// Sets the volume to `percent`. Needs a device that reports a volume.
+    pub fn set_volume_to(&mut self, percent: u8) -> Vec<Action> {
+        let current = self.volume().map(|v| v as i16);
+        match current {
+            Some(c) => self.change_volume(percent.min(100) as i16 - c),
+            None => self.change_volume(0),
+        }
+    }
+
+    /// Picks the device at `idx` in the open device picker and closes it.
+    pub fn choose_device(&mut self, idx: usize) -> Vec<Action> {
+        if let Some(p) = &mut self.picker {
+            p.selected = idx.min(p.devices.len().saturating_sub(1));
+        }
+        self.handle_picker_key(KeyEvent::from(KeyCode::Enter))
+    }
+
+    pub fn close_picker(&mut self) {
+        self.picker = None;
+    }
+
     fn selection_mut(&mut self) -> &mut usize {
         if self.in_detail_view() {
             &mut self.view_selected
@@ -382,7 +448,7 @@ impl App {
 
     // ---- input ----
 
-    fn switch_tab(&mut self, tab: Tab) -> Vec<Action> {
+    pub fn switch_tab(&mut self, tab: Tab) -> Vec<Action> {
         self.tab = tab;
         match tab {
             Tab::Playlists if self.playlists.is_empty() => vec![Action::LoadPlaylists],
@@ -457,10 +523,16 @@ impl App {
     /// Moves the selection and starts loading the next page when it gets close to the end.
     fn move_and_load(&mut self, delta: isize) -> Vec<Action> {
         self.move_selection(delta);
+        self.load_more_near(self.selection())
+    }
+
+    /// Starts loading the next page if row `pos` is close to the end of the loaded rows and
+    /// more exist. A window can pass the last visible row while scrolling.
+    pub fn load_more_near(&mut self, pos: usize) -> Vec<Action> {
         if self.loading_more {
             return Vec::new();
         }
-        let sel = self.selection();
+        let sel = pos;
         let near_end = |len: usize| sel + LOAD_AHEAD >= len;
         let action = match self.detail_view() {
             Some(v) if v.offset < v.total && near_end(v.tracks.len()) => v.load(v.offset),
@@ -577,7 +649,7 @@ impl App {
         Vec::new()
     }
 
-    fn activate(&mut self) -> Vec<Action> {
+    pub fn activate(&mut self) -> Vec<Action> {
         let sel = self.selection();
         match self.tab {
             Tab::Playlists | Tab::Albums if self.in_detail_view() => {
@@ -639,7 +711,7 @@ impl App {
         }
     }
 
-    fn toggle_play(&mut self) -> Vec<Action> {
+    pub fn toggle_play(&mut self) -> Vec<Action> {
         if self.is_playing() {
             if let Some(p) = &mut self.playback {
                 p.is_playing = false;
@@ -656,7 +728,7 @@ impl App {
         }
     }
 
-    fn change_volume(&mut self, delta: i16) -> Vec<Action> {
+    pub fn change_volume(&mut self, delta: i16) -> Vec<Action> {
         let Some(current) = self.volume() else {
             self.status = Some(Status {
                 text: "No active device with volume control".into(),
@@ -671,7 +743,7 @@ impl App {
         vec![Action::SetVolume(new)]
     }
 
-    fn seek_by(&mut self, delta_ms: i64) -> Vec<Action> {
+    pub fn seek_by(&mut self, delta_ms: i64) -> Vec<Action> {
         let Some(track) = self.current_track() else {
             return Vec::new();
         };
@@ -682,7 +754,7 @@ impl App {
         vec![Action::Seek(target)]
     }
 
-    fn toggle_shuffle(&mut self) -> Vec<Action> {
+    pub fn toggle_shuffle(&mut self) -> Vec<Action> {
         let Some(p) = &mut self.playback else {
             return Vec::new();
         };
@@ -691,7 +763,7 @@ impl App {
         vec![Action::SetShuffle(new)]
     }
 
-    fn cycle_repeat(&mut self) -> Vec<Action> {
+    pub fn cycle_repeat(&mut self) -> Vec<Action> {
         let Some(p) = &mut self.playback else {
             return Vec::new();
         };
@@ -1411,5 +1483,96 @@ mod tests {
         app.apply(Msg::Playback(Some(playing_state()))); // no album
         assert_eq!(app.take_cover_request(), None);
         assert!(app.cover.is_none());
+    }
+
+    // ---- calls used by the window ----
+
+    #[test]
+    fn select_picks_a_row_and_loads_the_next_page_near_the_end() {
+        let mut app = App::new();
+        app.tab = Tab::Liked;
+        app.apply(liked(many("t", 50), 120));
+        // Far from the end: only the selection moves.
+        assert!(app.select(3).is_empty());
+        assert_eq!(app.selection(), 3);
+        // Close to the end: the next page is requested once.
+        assert_eq!(app.select(45), vec![Action::LoadLiked { offset: 50 }]);
+        assert!(app.select(46).is_empty());
+        // Out of range is clamped.
+        app.apply(liked(many("u", 5), 5));
+        assert!(app.select(99).is_empty());
+        assert_eq!(app.selection(), 4);
+    }
+
+    #[test]
+    fn scrolling_to_the_end_loads_more_without_a_selection() {
+        let mut app = App::new();
+        app.tab = Tab::Liked;
+        app.apply(liked(many("t", 50), 120));
+        assert!(app.load_more_near(10).is_empty());
+        assert_eq!(app.load_more_near(49), vec![Action::LoadLiked { offset: 50 }]);
+        assert!(app.load_more_near(49).is_empty());
+    }
+
+    #[test]
+    fn seek_to_and_volume_to_set_absolute_values() {
+        let mut app = App::new();
+        assert!(app.seek_to(1000).is_empty());
+        app.apply(Msg::Playback(Some(tests_support::playing_state())));
+        assert_eq!(app.seek_to(90_000), vec![Action::Seek(90_000)]);
+        assert_eq!(app.progress_ms() / 1000, 90);
+        // Never past the end of the 200 s track.
+        assert_eq!(app.seek_to(999_000), vec![Action::Seek(199_000)]);
+        assert_eq!(app.set_volume_to(80), vec![Action::SetVolume(80)]);
+        assert_eq!(app.volume(), Some(80));
+        assert_eq!(app.set_volume_to(250), vec![Action::SetVolume(100)]);
+    }
+
+    #[test]
+    fn submit_search_and_go_back() {
+        let mut app = App::new();
+        assert!(app.submit_search().is_empty());
+        app.search_input = "  daft  ".into();
+        assert_eq!(app.submit_search(), vec![Action::Search("daft".into())]);
+
+        app.tab = Tab::Playlists;
+        app.apply(Msg::DetailTracks {
+            tab: Tab::Playlists,
+            name: "n".into(),
+            uri: "spotify:playlist:p".into(),
+            tracks: many("t", 2),
+            total: 2,
+            offset: 2,
+            append: false,
+        });
+        assert!(app.detail_view().is_some());
+        app.go_back();
+        assert!(app.detail_view().is_none());
+    }
+
+    #[test]
+    fn choose_device_transfers_and_close_picker_closes() {
+        let mut app = App::new();
+        app.apply(Msg::Devices(vec![device(Some("a"), "A", true), device(Some("b"), "B", false)]));
+        assert_eq!(
+            app.choose_device(1),
+            vec![Action::Transfer { id: "b".into(), name: "B".into() }]
+        );
+        assert!(app.picker.is_none());
+        app.apply(Msg::Devices(vec![device(Some("a"), "A", true)]));
+        app.close_picker();
+        assert!(app.picker.is_none());
+    }
+
+    #[test]
+    fn queue_like_and_unlike_selected_use_the_highlighted_track() {
+        let mut app = App::new();
+        app.tab = Tab::Liked;
+        app.apply(liked(many("t", 3), 3));
+        app.select(1);
+        assert_eq!(app.queue_selected(), vec![Action::AddToQueue("spotify:track:t1".into())]);
+        assert_eq!(app.like_selected(), vec![Action::Like("spotify:track:t1".into())]);
+        assert_eq!(app.unlike_selected(), vec![Action::Unlike("spotify:track:t1".into())]);
+        assert_eq!(app.liked.len(), 2);
     }
 }

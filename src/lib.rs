@@ -13,6 +13,8 @@
 pub mod auth;
 pub mod client;
 pub mod error;
+#[cfg(feature = "gui")]
+pub mod gui;
 pub mod models;
 pub mod tui;
 

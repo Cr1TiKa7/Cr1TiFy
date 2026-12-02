@@ -84,6 +84,20 @@ Tabs: Playing, Playlists, Albums, Liked, Artists, Queue, Search. The Playing tab
 
 Long lists (Liked Songs, albums, artists, playlist and album tracks) load the next page of 50 when you scroll near the end.
 
+## Window (GUI)
+
+```powershell
+cargo run --features gui --bin cr1tify-gui
+```
+
+A native window built with egui. It shares its state and API calls with the terminal UI, so it has the same tabs and the same data. The `gui` feature is optional so that the CLI and the terminal UI stay quick to build.
+
+- Click a tab to switch. Click a row to select it, double-click to open a playlist or album or to play a track. Right-click a row for Play / Open, Add to queue, Like and Unlike.
+- Inside a playlist or album, `< Back` leads out again. Long lists load the next page when you scroll to the end.
+- The bar at the bottom shows the cover, the track, a seek slider, Prev / Play / Next, Shuffle, Repeat, a device picker and a volume slider. `space` toggles play and pause.
+- The Search tab has a text box, `Enter` or the button runs the search.
+- Install it with `cargo install --path . --features gui`.
+
 ## Library
 
 ```rust
@@ -94,7 +108,7 @@ let results = client.search("daft punk", &[SearchType::Track], 5).await?;
 ```
 
 Modules: `auth` (PKCE, callback server, session store), `client` (requests, token refresh, error handling),
-`models` (lenient serde types).
+`models` (lenient serde types), `tui` (terminal UI), `gui` (window, feature `gui`).
 
 ## Install and shell completion
 
@@ -111,6 +125,7 @@ A release build is `cargo build --release` (about 7 MB).
 ```powershell
 cargo test      # unit tests plus client tests against a local mock server
 cargo clippy --all-targets
+cargo test --features gui   # also the window tests (headless egui frames)
 ```
 
 ## Roadmap

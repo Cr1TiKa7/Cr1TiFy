@@ -100,7 +100,7 @@ fn spawn_input_thread(tx: mpsc::UnboundedSender<Msg>) {
 }
 
 /// Downloads and decodes a cover in the background. A failure is reported as `image: None`.
-fn spawn_cover_load(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, url: String) {
+pub fn spawn_cover_load(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, url: String) {
     tokio::spawn(async move {
         let image = match client.download_image(&url).await {
             Ok(bytes) => tokio::task::spawn_blocking(move || cover::decode(&bytes))
@@ -113,7 +113,7 @@ fn spawn_cover_load(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, url: St
     });
 }
 
-fn spawn_playback_poll(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, delay: Duration) {
+pub fn spawn_playback_poll(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, delay: Duration) {
     tokio::spawn(async move {
         if !delay.is_zero() {
             time::sleep(delay).await;
@@ -126,7 +126,7 @@ fn spawn_playback_poll(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, dela
     });
 }
 
-fn dispatch(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, action: Action) {
+pub fn dispatch(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, action: Action) {
     tokio::spawn(async move {
         let refresh = action.changes_playback();
         match execute(&client, action).await {
