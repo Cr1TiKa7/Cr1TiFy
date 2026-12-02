@@ -13,6 +13,7 @@ mod eq_view;
 mod icons;
 mod lyrics_view;
 mod titlebar;
+mod update_view;
 pub mod theme;
 
 use std::{
@@ -39,6 +40,7 @@ use crate::{
 };
 use crate::release_radar;
 use icons::Icon;
+use update_view::{UpdateMsg, UpdateState};
 use lyrics_view::{LyricsAnswer, LyricsState};
 use theme::{DEFAULT_THEME, Fill, Layout, ROUND, Theme, ThemeSource};
 
@@ -434,6 +436,12 @@ struct GuiApp {
     theme_dirty: bool,
     /// The library tab the sidebar entry leads back to.
     library_tab: Tab,
+    /// Update check and install: state, the user's choices and the channel of the tasks.
+    update: UpdateState,
+    update_manual: bool,
+    update_settings: crate::updater::Settings,
+    update_tx: mpsc::UnboundedSender<UpdateMsg>,
+    update_rx: mpsc::UnboundedReceiver<UpdateMsg>,
     /// The accent color that replaces the one of the theme. `None` keeps the theme's own.
     accent: Option<Color32>,
     /// The day the Release Radar was last opened, for the Friday reminder.
@@ -482,6 +490,7 @@ impl GuiApp {
             eprintln!("theme {}: {w}", theme.name);
         }
         let (lyrics_tx, lyrics_rx) = mpsc::unbounded_channel();
+        let (update_tx, update_rx) = mpsc::unbounded_channel();
         let eq_dir = if cfg!(test) { None } else { crate::equalizer::config_dir() };
         let eq_settings = eq_dir.as_deref().map(crate::equalizer::load_settings).unwrap_or_default();
         let eq_presets = eq_dir.as_deref().map(crate::equalizer::load_user_presets).unwrap_or_default();
@@ -501,6 +510,11 @@ impl GuiApp {
             last_theme_check: Instant::now(),
             theme_dirty: true,
             library_tab: Tab::Playlists,
+            update: UpdateState::Idle,
+            update_manual: false,
+            update_settings: if cfg!(test) { crate::updater::Settings::default() } else { crate::updater::Settings::load() },
+            update_tx,
+            update_rx,
             accent,
             radar_seen: if cfg!(test) { None } else { release_radar::load_seen() },
             show_settings: false,
@@ -539,6 +553,12 @@ impl GuiApp {
                     crate::webplayer::Notice::Error(text) => Msg::Error(text),
                 });
             }));
+        }
+        if !cfg!(test) {
+            crate::updater::clean_up();
+            if this.update_settings.check {
+                this.start_update_check(false);
+            }
         }
         this
     }
@@ -747,6 +767,7 @@ impl GuiApp {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.pump(&ctx);
+        self.pump_updates();
         self.collect_lyrics();
         self.flush_eq();
         self.sync_texture(&ctx);
@@ -763,6 +784,12 @@ impl GuiApp {
             .exact_size(titlebar::BAR_HEIGHT)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.draw_titlebar(ui));
+        if self.update_bar_visible() {
+            egui::Panel::top("update bar")
+                .exact_size(36.0)
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| self.draw_update_bar(ui));
+        }
         egui::Panel::bottom("player")
             .exact_size(player_h)
             .frame(egui::Frame::NONE)
@@ -2006,6 +2033,8 @@ impl GuiApp {
                     ui.label(rich(format!("{} warnings, see the console", self.theme.warnings.len()), 12.0, Color32::LIGHT_RED));
                 }
                 ui.add_space(8.0);
+                self.draw_update_settings(ui);
+                ui.add_space(8.0);
                 ui.label(rich("Accent color", 15.0, ui.visuals().strong_text_color()));
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
@@ -2580,6 +2609,61 @@ mod tests {
         // An album of the radar opens straight into its track list.
         let actions = gui.open_radar_album(1);
         assert!(actions.iter().any(|a| matches!(a, Action::LoadAlbum { .. })));
+    }
+
+    #[tokio::test]
+    async fn the_update_bar_waits_for_the_user_and_remembers_a_skip() {
+        use crate::updater::{Download, Release};
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        let release = Release {
+            version: "9.9.9".into(),
+            page_url: "https://github.com/x/y/releases/tag/v9.9.9".into(),
+            notes: "notes".into(),
+            download: Some(Download { exe_url: "a".into(), sums_url: "b".into(), size: 1 }),
+        };
+        // A found version only shows a bar, nothing is downloaded by itself.
+        gui.update_tx.send(UpdateMsg::Checked(Ok(Some(release.clone())))).unwrap();
+        frame(&mut gui, &ctx);
+        assert_eq!(gui.update, UpdateState::Available(release.clone()));
+        assert!(gui.update_bar_visible());
+
+        // Every state draws, in the bar and in the settings.
+        gui.show_settings = true;
+        for state in [
+            UpdateState::Available(release.clone()),
+            UpdateState::Available(Release { download: None, ..release.clone() }),
+            UpdateState::Downloading("9.9.9".into()),
+            UpdateState::Installed("9.9.9".into(), PathBuf::from("app.exe")),
+            UpdateState::Failed("offline".into()),
+            UpdateState::Checking,
+            UpdateState::UpToDate,
+            UpdateState::Idle,
+        ] {
+            gui.update = state;
+            frame(&mut gui, &ctx);
+        }
+
+        // A skipped version stays hidden after the automatic check, but not after "Check now".
+        gui.update = UpdateState::Idle;
+        gui.update_settings.skipped = Some("9.9.9".into());
+        gui.update_manual = false;
+        gui.update_tx.send(UpdateMsg::Checked(Ok(Some(release.clone())))).unwrap();
+        gui.pump_updates();
+        assert_eq!(gui.update, UpdateState::Idle);
+        gui.update_manual = true;
+        gui.update_tx.send(UpdateMsg::Checked(Ok(Some(release)))).unwrap();
+        gui.pump_updates();
+        assert!(matches!(gui.update, UpdateState::Available(_)));
+        // Nothing newer: only a manual check says so, a failed automatic one stays quiet.
+        gui.update_tx.send(UpdateMsg::Checked(Ok(None))).unwrap();
+        gui.pump_updates();
+        assert_eq!(gui.update, UpdateState::UpToDate);
+        gui.update_manual = false;
+        gui.update_tx.send(UpdateMsg::Checked(Err("offline".into()))).unwrap();
+        gui.pump_updates();
+        assert_eq!(gui.update, UpdateState::Idle);
     }
 
     #[tokio::test]

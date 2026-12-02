@@ -21,6 +21,7 @@ pub mod release_radar;
 pub mod models;
 pub mod webplayer;
 pub mod tui;
+pub mod updater;
 
 pub use auth::{Session, SessionStore};
 pub use client::Client;

@@ -25,6 +25,9 @@ pub enum Error {
     #[error("web player: {0}")]
     Player(String),
 
+    #[error("update: {0}")]
+    Update(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 
