@@ -29,6 +29,8 @@ pub enum Icon {
     Output,
     /// Repeat with a 1 inside: the current track repeats.
     RepeatOne,
+    /// A push pin: a pinned playlist.
+    Pin,
 }
 
 /// Draws `icon` into `rect`. `filled` fills the shapes that have an outline and a solid form.
@@ -36,7 +38,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
     let side = rect.width().min(rect.height());
     let rect = Rect::from_center_size(rect.center(), vec2(side, side));
     let p = |x: f32, y: f32| rect.min + vec2(x * side, y * side);
-    let stroke = Stroke::new((side / 11.0).max(1.4), color);
+    let stroke = Stroke::new((side / 16.0).max(1.0), color);
     let line = |pts: &[(f32, f32)]| {
         painter.add(Shape::line(pts.iter().map(|&(x, y)| p(x, y)).collect(), stroke));
     };
@@ -53,15 +55,15 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
     match icon {
         Icon::Play => solid(&[(0.30, 0.18), (0.30, 0.82), (0.82, 0.50)]),
         Icon::Pause => {
-            bar(0.26, 0.2, 0.43, 0.8);
-            bar(0.57, 0.2, 0.74, 0.8);
+            bar(0.29, 0.2, 0.43, 0.8);
+            bar(0.57, 0.2, 0.71, 0.8);
         }
         Icon::Prev => {
-            bar(0.2, 0.25, 0.29, 0.75);
+            bar(0.22, 0.25, 0.29, 0.75);
             solid(&[(0.80, 0.22), (0.80, 0.78), (0.32, 0.50)]);
         }
         Icon::Next => {
-            bar(0.71, 0.25, 0.80, 0.75);
+            bar(0.71, 0.25, 0.78, 0.75);
             solid(&[(0.20, 0.22), (0.20, 0.78), (0.68, 0.50)]);
         }
         Icon::Shuffle => {
@@ -82,7 +84,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
             line(&[(0.86, 0.38), (0.86, 0.66), (0.30, 0.66)]);
             solid(&[(0.32, 0.52), (0.32, 0.80), (0.10, 0.66)]);
             // The 1 in the middle, drawn bold.
-            let bold = Stroke::new((side / 8.0).max(1.8), color);
+            let bold = Stroke::new((side / 11.0).max(1.4), color);
             painter.add(Shape::line(vec![p(0.43, 0.44), p(0.53, 0.38), p(0.53, 0.62)], bold));
         }
         Icon::Heart => {
@@ -154,8 +156,8 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
             line(&[(0.64, 0.64), (0.88, 0.88)]);
         }
         Icon::Library => {
-            bar(0.14, 0.18, 0.26, 0.82);
-            bar(0.36, 0.18, 0.48, 0.82);
+            bar(0.16, 0.18, 0.25, 0.82);
+            bar(0.37, 0.18, 0.46, 0.82);
             line(&[(0.62, 0.20), (0.86, 0.80)]);
         }
         Icon::Settings => {
@@ -167,9 +169,9 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
             }
         }
         Icon::Stats => {
-            bar(0.17, 0.55, 0.33, 0.84);
-            bar(0.42, 0.30, 0.58, 0.84);
-            bar(0.67, 0.14, 0.83, 0.84);
+            bar(0.19, 0.55, 0.31, 0.84);
+            bar(0.44, 0.30, 0.56, 0.84);
+            bar(0.69, 0.14, 0.81, 0.84);
         }
         Icon::Lyrics => {
             // A microphone: capsule, the arc around it and the stand.
@@ -186,7 +188,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
         Icon::Equalizer => {
             for (x, knob) in [(0.24, 0.62), (0.50, 0.34), (0.76, 0.52)] {
                 line(&[(x, 0.14), (x, 0.86)]);
-                painter.circle_filled(p(x, knob), side * 0.11, color);
+                painter.circle_filled(p(x, knob), side * 0.09, color);
             }
         }
         Icon::Output => {
@@ -197,8 +199,19 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
                 })
                 .collect();
             line(&arc);
-            bar(0.12, 0.58, 0.29, 0.86);
-            bar(0.71, 0.58, 0.88, 0.86);
+            bar(0.14, 0.58, 0.28, 0.86);
+            bar(0.72, 0.58, 0.86, 0.86);
+        }
+        Icon::Pin => {
+            // Head, flange and needle of a push pin, tilted a little like the usual symbol.
+            let head = [(0.38, 0.12), (0.62, 0.12), (0.60, 0.46), (0.40, 0.46)];
+            if filled {
+                solid(&head);
+            } else {
+                line(&[head[0], head[1], head[2], head[3], head[0]]);
+            }
+            line(&[(0.26, 0.50), (0.74, 0.50)]);
+            line(&[(0.50, 0.50), (0.50, 0.90)]);
         }
         Icon::User => {
             painter.circle_stroke(p(0.5, 0.34), side * 0.17, stroke);

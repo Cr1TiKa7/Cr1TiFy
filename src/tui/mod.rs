@@ -320,9 +320,12 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
                 .map(|results| Msg::Suggestions { query, results: Box::new(results) }));
         }
         Action::Search(query) => {
-            let res = client.search(&query, &[SearchType::Track], 10).await?;
-            let tracks = res.tracks.map(|p| p.items).unwrap_or_default();
-            return Ok(Some(Msg::SearchResults(tracks)));
+            let res = client.search(&query, &[SearchType::Track, SearchType::Album, SearchType::Artist], 10).await?;
+            return Ok(Some(Msg::SearchResults {
+                tracks: res.tracks.map(|p| p.items).unwrap_or_default(),
+                albums: res.albums.map(|p| p.items).unwrap_or_default(),
+                artists: res.artists.map(|p| p.items).unwrap_or_default(),
+            }));
         }
     }
     Ok(None)

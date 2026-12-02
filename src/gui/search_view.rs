@@ -24,7 +24,23 @@ pub(super) struct SearchBox {
     selected: Option<usize>,
     /// Set by the command palette to put the cursor into the field.
     pub(super) focus: bool,
+    /// Which part of the results page is shown.
+    pub(super) results: ResultsView,
 }
+
+/// The parts of the results page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ResultsView {
+    /// A few artists, albums and songs.
+    #[default]
+    All,
+    Songs,
+    Artists,
+    Albums,
+}
+
+/// How many songs the overview of the results shows before "Show all songs".
+const OVERVIEW_SONGS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -350,6 +366,9 @@ impl GuiApp {
             Kind::Track => vec![Action::Play(PlayTarget::Uris(vec![row.uri.clone()]))],
             Kind::Album => {
                 let Some(id) = row.id.clone() else { return Vec::new() };
+                if let Some(image) = row.image.clone() {
+                    self.album_covers.insert(row.uri.clone(), image);
+                }
                 self.library_tab = Tab::Albums;
                 let mut actions = self.app.switch_tab(Tab::Albums);
                 actions.push(Action::LoadAlbum { id, name: row.title.clone(), uri: row.uri.clone(), offset: 0 });
@@ -363,6 +382,131 @@ impl GuiApp {
                 actions
             }
         }
+    }
+}
+
+impl GuiApp {
+    /// The results page: chips for All, Songs, Artists and Albums, and what the chosen one shows.
+    pub(super) fn draw_search_results(&mut self, ui: &mut egui::Ui, query: &str) {
+        self.draw_heading(ui, "Search results", &format!("for \"{query}\""));
+        let counts = [self.app.search_results.len(), self.app.search_artists.len(), self.app.search_albums.len()];
+        ui.horizontal(|ui| {
+            let parts = [
+                (ResultsView::All, "All".to_owned()),
+                (ResultsView::Songs, format!("Songs ({})", counts[0])),
+                (ResultsView::Artists, format!("Artists ({})", counts[1])),
+                (ResultsView::Albums, format!("Albums ({})", counts[2])),
+            ];
+            for (view, label) in parts {
+                if ui.selectable_label(self.search.results == view, rich(label, 15.0, Color32::PLACEHOLDER)).clicked() {
+                    self.search.results = view;
+                }
+            }
+        });
+        ui.add_space(8.0);
+        match self.search.results {
+            ResultsView::Songs => self.draw_tracks(ui),
+            ResultsView::All => self.draw_results_overview(ui),
+            ResultsView::Artists => self.draw_result_cards(ui, true),
+            ResultsView::Albums => self.draw_result_cards(ui, false),
+        }
+    }
+
+    /// One row of cards: artists (round, they open the artist page) or albums.
+    fn result_cards_row(&mut self, ui: &mut egui::Ui, first: usize, artists: bool, limit: usize, actions: &mut Vec<Action>) {
+        let cols = self.card_columns(ui.available_width());
+        let h = self.card_height();
+        let cards: Vec<Card> = if artists {
+            self.app
+                .search_artists
+                .iter()
+                .skip(first)
+                .take(limit.min(cols))
+                .map(|a| Card { title: a.name.clone(), subtitle: "Artist".into(), uri: a.uri.clone(), image: image_url(&a.images) })
+                .collect()
+        } else {
+            self.app
+                .search_albums
+                .iter()
+                .skip(first)
+                .take(limit.min(cols))
+                .map(|a| album_card(a, 0..4))
+                .collect()
+        };
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        for (c, card) in cards.iter().enumerate() {
+            let rect = self.card_rect(row, c);
+            let idx = if artists { 7000 + first + c } else { 8000 + first + c };
+            match self.card(ui, rect, idx, card, artists) {
+                Some(CardEvent::Open) if artists => self.open_artist_by_uri(&card.uri, &card.title, card.image.clone()),
+                Some(CardEvent::Open) => {
+                    if let Some(id) = self.app.search_albums.get(first + c).and_then(|a| a.id.clone()) {
+                        self.open_album_by_uri(id, card.title.clone(), card.uri.clone(), card.image.clone());
+                    }
+                }
+                Some(CardEvent::Play) => actions.push(Action::Play(PlayTarget::Context(card.uri.clone()))),
+                None => {}
+            }
+        }
+    }
+
+    /// Every artist or album the search found, as a grid of cards.
+    fn draw_result_cards(&mut self, ui: &mut egui::Ui, artists: bool) {
+        let total = if artists { self.app.search_artists.len() } else { self.app.search_albums.len() };
+        if total == 0 {
+            let what = if artists { "artists" } else { "albums" };
+            ui.label(rich(format!("No {what} found"), 14.0, self.theme.color(&["muted"], Color32::GRAY)));
+            return;
+        }
+        let mut actions = Vec::new();
+        egui::ScrollArea::vertical().id_salt("search cards").auto_shrink([false, false]).show(ui, |ui| {
+            let cols = self.card_columns(ui.available_width());
+            for first in (0..total).step_by(cols) {
+                self.result_cards_row(ui, first, artists, cols, &mut actions);
+                ui.add_space(CARD_GAP);
+            }
+        });
+        self.run(actions);
+    }
+
+    /// The overview: a row of artists, a row of albums and the first songs.
+    fn draw_results_overview(&mut self, ui: &mut egui::Ui) {
+        let title = self.theme.color(&["title"], Color32::WHITE);
+        let mut actions = Vec::new();
+        let mut show_songs = false;
+        egui::ScrollArea::vertical().id_salt("search overview").auto_shrink([false, false]).show(ui, |ui| {
+            if !self.app.search_artists.is_empty() {
+                ui.label(rich("Artists", 22.0, title));
+                ui.add_space(8.0);
+                self.result_cards_row(ui, 0, true, usize::MAX, &mut actions);
+                ui.add_space(CARD_GAP + 8.0);
+            }
+            if !self.app.search_albums.is_empty() {
+                ui.label(rich("Albums", 22.0, title));
+                ui.add_space(8.0);
+                self.result_cards_row(ui, 0, false, usize::MAX, &mut actions);
+                ui.add_space(CARD_GAP + 8.0);
+            }
+            let songs = self.app.search_results.clone();
+            if !songs.is_empty() {
+                ui.label(rich("Songs", 22.0, title));
+                ui.add_space(6.0);
+                for (i, track) in songs.iter().take(OVERVIEW_SONGS).enumerate() {
+                    let image = track.album.as_ref().and_then(|a| image_url(&a.images));
+                    if self.stat_row(ui, ("sres", i), i + 1, image.as_deref(), &track.name, &track.artist_names(), false) {
+                        actions.push(Action::Play(PlayTarget::Uris(songs.iter().skip(i).map(|t| t.uri.clone()).collect())));
+                    }
+                }
+                if songs.len() > OVERVIEW_SONGS && ui.link(format!("Show all {} songs", songs.len())).clicked() {
+                    show_songs = true;
+                }
+            }
+            ui.add_space(20.0);
+        });
+        if show_songs {
+            self.search.results = ResultsView::Songs;
+        }
+        self.run(actions);
     }
 }
 

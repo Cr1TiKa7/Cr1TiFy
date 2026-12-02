@@ -177,7 +177,7 @@ pub enum Msg {
     LikedState { uri: String, liked: bool },
     /// A small image for a list entry, loaded by the window. `None` if it failed.
     Thumb { url: String, image: Option<image::RgbImage> },
-    SearchResults(Vec<Track>),
+    SearchResults { tracks: Vec<Track>, albums: Vec<Album>, artists: Vec<Artist> },
     /// Suggestions for the text `query` of the search box.
     Suggestions { query: String, results: Box<SearchResults> },
     /// The list of playback devices; opens the device picker.
@@ -318,6 +318,9 @@ pub struct App {
     pub suggestions: Option<(String, SearchResults)>,
     pub search_editing: bool,
     pub search_results: Vec<Track>,
+    /// The albums and artists the last search found (the window shows them, the terminal does not).
+    pub search_albums: Vec<Album>,
+    pub search_artists: Vec<Artist>,
     pub selected: [usize; Tab::ALL.len()],
     /// Selection inside an opened playlist or album.
     pub view_selected: usize,
@@ -368,6 +371,8 @@ impl App {
             suggestions: None,
             search_editing: false,
             search_results: Vec::new(),
+            search_albums: Vec::new(),
+            search_artists: Vec::new(),
             selected: [0; Tab::ALL.len()],
             view_selected: 0,
             picker: None,
@@ -1111,8 +1116,10 @@ impl App {
             // Only the window uses thumbnails, it takes them before they get here.
             Msg::Thumb { .. } => {}
             Msg::Suggestions { query, results } => self.suggestions = Some((query, *results)),
-            Msg::SearchResults(tracks) => {
+            Msg::SearchResults { tracks, albums, artists } => {
                 self.search_results = tracks;
+                self.search_albums = albums;
+                self.search_artists = artists;
                 self.selected[Tab::Search.index()] = 0;
             }
             Msg::Cover { url, image } => {
@@ -1427,7 +1434,7 @@ mod tests {
         assert_eq!(app.handle_key(code(KeyCode::Enter)), vec![Action::Search("daft".into())]);
         assert!(!app.search_editing);
 
-        app.apply(Msg::SearchResults(vec![track("a")]));
+        app.apply(Msg::SearchResults { tracks: vec![track("a")], albums: Vec::new(), artists: Vec::new() });
         assert_eq!(
             app.handle_key(code(KeyCode::Enter)),
             vec![Action::Play(PlayTarget::Uris(vec!["spotify:track:a".into()]))]

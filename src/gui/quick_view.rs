@@ -80,8 +80,34 @@ impl GuiApp {
         }
     }
 
+    /// The equalizer and the output belong to the built-in player. When the sound comes from
+    /// another device (often the Spotify app on this computer), say so and offer the way over,
+    /// otherwise the controls seem to do nothing.
+    pub(super) fn draw_player_hint(&mut self, ui: &mut egui::Ui) {
+        if self.player_view.is_none() {
+            return;
+        }
+        let Some(device) = self.app.playback.as_ref().and_then(|p| p.device.as_ref()) else { return };
+        if device.name == crate::webplayer::DEVICE_NAME {
+            return;
+        }
+        let name = device.name.clone();
+        ui.label(rich(
+            format!("The sound plays on \"{name}\". The equalizer and the output only change the built-in player."),
+            12.0,
+            Color32::from_rgb(255, 190, 90),
+        ));
+        if let Some(id) = self.client.fallback_device_id()
+            && ui.button(format!("Play on {} instead", crate::webplayer::DEVICE_NAME)).clicked()
+        {
+            self.run(vec![Action::Transfer { id, name: crate::webplayer::DEVICE_NAME.into() }]);
+        }
+        ui.add_space(6.0);
+    }
+
     /// Equalizer on or off, the preset, the loudness balance and the limiter.
     fn draw_eq_quick(&mut self, ui: &mut egui::Ui, close: &mut bool) {
+        self.draw_player_hint(ui);
         let muted = self.theme.color(&["muted"], Color32::GRAY);
         let mut settings = self.eq_settings();
         let before = settings.clone();
@@ -133,6 +159,7 @@ impl GuiApp {
             ui.label(rich("The built-in player is not running. Pick the speakers in Spotify's own device list.", 12.0, muted));
             return;
         }
+        self.draw_player_hint(ui);
         // The page answers on its own time.
         ui.ctx().request_repaint_after(Duration::from_millis(700));
         let (selected, devices, problem) = {

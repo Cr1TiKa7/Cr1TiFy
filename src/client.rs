@@ -77,6 +77,11 @@ impl Client {
         self.fallback_device().is_some()
     }
 
+    /// The id of the built-in player's device, once it is up.
+    pub fn fallback_device_id(&self) -> Option<String> {
+        self.fallback_device()
+    }
+
     fn fallback_device(&self) -> Option<String> {
         self.fallback_device.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }

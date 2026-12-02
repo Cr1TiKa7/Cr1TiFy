@@ -43,7 +43,10 @@ impl GuiApp {
     }
 
     /// Opens an album from any place: it takes over the Albums tab.
-    pub(super) fn open_album_by_uri(&mut self, id: String, name: String, uri: String) {
+    pub(super) fn open_album_by_uri(&mut self, id: String, name: String, uri: String, image: Option<String>) {
+        if let Some(image) = image {
+            self.album_covers.insert(uri.clone(), image);
+        }
         self.close_overlays();
         self.library_tab = Tab::Albums;
         let mut actions = self.app.switch_tab(Tab::Albums);
@@ -58,7 +61,7 @@ impl GuiApp {
         let muted = th.color(&["muted"], Color32::GRAY);
         let title = th.color(&["title"], Color32::WHITE);
         let mut actions = Vec::new();
-        let mut open_album: Option<(String, String, String)> = None;
+        let mut open_album: Option<(String, String, String, Option<String>)> = None;
         ui.scope_builder(UiBuilder::new().max_rect(rect.shrink(28.0)), |ui| {
             egui::ScrollArea::vertical().id_salt("artist page").auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
@@ -119,7 +122,7 @@ impl GuiApp {
                             match self.card(ui, rect, 5000 + r * cols + c, &card, false) {
                                 Some(CardEvent::Open) => {
                                     if let Some(id) = album.id.clone() {
-                                        open_album = Some((id, album.name.clone(), album.uri.clone()));
+                                        open_album = Some((id, album.name.clone(), album.uri.clone(), card.image.clone()));
                                     }
                                 }
                                 Some(CardEvent::Play) => actions.push(Action::Play(PlayTarget::Context(album.uri.clone()))),
@@ -133,8 +136,8 @@ impl GuiApp {
             });
         });
         self.run(actions);
-        if let Some((id, name, uri)) = open_album {
-            self.open_album_by_uri(id, name, uri);
+        if let Some((id, name, uri, image)) = open_album {
+            self.open_album_by_uri(id, name, uri, image);
         }
     }
 }

@@ -42,7 +42,7 @@
 .player      { background: #1b1b1b; color: #ffffff; height: 80px; }
 .icon        { color: #e0e0e0; }
 .icon:hover  { color: #ffffff; }
-.icon.active { color: #6fd877; }
+.icon.active { color: var(--accent-ink, #6fd877); }
 
 .button           { background: rgba(255, 255, 255, 0.10); color: var(--text); border-radius: 16px; }
 .button:hover     { background: rgba(255, 255, 255, 0.06); }

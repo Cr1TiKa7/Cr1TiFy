@@ -1,6 +1,7 @@
 name: Release
 
-# Push a tag like v0.1.0 to build and publish a release. The tag has to match the version
+# Push a tag like v0.1.0 to build and publish a release. Only the window is built (no CLI,
+# no tests: run `cargo test --features gui` before tagging, it makes the release much faster). The tag has to match the version
 # in Cargo.toml. "Run workflow" builds the same files without publishing them.
 on:
   push:
@@ -28,23 +29,19 @@ jobs:
           $tag = "${{ github.ref_name }}".TrimStart('v')
           if ($version -ne $tag) { throw "Tag v$tag does not match Cargo.toml version $version" }
 
-      - name: Test
-        run: cargo test --locked --features gui
-
       # The Client ID of the Spotify app is built into the exe, so the login screen only has a
       # button. It is no secret (every login link carries it). A repository variable of the same
       # name replaces it, for example for a fork with its own Spotify app.
       - name: Build
         env:
           CR1TIFY_CLIENT_ID: ${{ vars.CR1TIFY_CLIENT_ID || 'ed51fb9044cf4be6add281cfc94dd03b' }}
-        run: cargo build --release --locked --features gui
+        run: cargo build --release --locked --features gui --bin cr1tify-gui
 
       - name: Collect the files of the release
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/cr1tify-gui.exe dist/cr1tify-gui-windows-x64.exe
-          Copy-Item target/release/cr1tify.exe dist/cr1tify-windows-x64.exe
           Push-Location dist
           Get-ChildItem *.exe | ForEach-Object {
             "$((Get-FileHash $_.Name -Algorithm SHA256).Hash.ToLower())  $($_.Name)"

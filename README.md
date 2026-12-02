@@ -101,11 +101,13 @@ cargo build --release --features gui
 
 Notices ("Built-in player ready", errors) appear as a small pill above the player bar and fade out after a few seconds; a click dismisses them.
 
-A native window built with egui, laid out like the Spotify desktop client: a search field in the title bar, a sidebar (Home, Your Library, Liked Songs, Queue, Stats, Lyrics, your playlists, settings, your name), tabs and a grid of cover cards in the middle, a player bar at the bottom. It shares its state and API calls with the terminal UI. The `gui` feature is optional so that the CLI and the terminal UI stay quick to build. Install it with `cargo install --path . --features gui`.
+A native window built with egui, laid out like the Spotify desktop client: a search field in the title bar, a sidebar (Browse, Library, Liked Songs, Queue, Stats, your playlists, settings, your name), tabs and a grid of cover cards in the middle, a player bar at the bottom. It shares its state and API calls with the terminal UI. The `gui` feature is optional so that the CLI and the terminal UI stay quick to build. Install it with `cargo install --path . --features gui`.
 
 The window has its own title bar (minimize, maximize, close, drag to move, double-click to maximize, resize at the edges) instead of the system frame.
 
 The sidebar is split into the menu, the playlists (with their number, a scroll bar that stays visible and a line above) and settings with your name. The arrow at the top left goes back: out of an opened playlist or album, out of the lyrics, otherwise to the page you came from. It is dimmed when there is nowhere to go.
+
+Your playlists are listed in the sidebar in both layouts. Hover a playlist and click the pin on its right to pin it: pinned playlists move to a "Pinned" group at the top, in the order you pinned them (click the pin again to unpin). The pins are kept in `pinned-playlists.txt` in the config directory.
 
 ### Log in and log out
 
@@ -125,11 +127,11 @@ The window starts its own Spotify Connect device named "Cr1TiFy" and plays the a
 
 - Home shows what plays now and your playlists, with a Queue tab. Your Library has Playlists, Albums, Liked Songs and Artists. Playlists and albums are cards: click opens, the green button on a card plays it. Artists are round and play on click.
 - Track lists: double-click plays, right-click gives Play, Add to queue, Like, Unlike. Long lists load the next page when you scroll to the end.
-- Player bar: cover, title, a heart that shows and toggles whether the track is liked, shuffle, previous, play/pause, next, repeat, seek slider, queue, device picker and volume. `space` toggles play and pause, `Ctrl` with left or right skips, `Ctrl` with up or down changes the volume.
+- Player bar: cover, title (a click opens the album, single or EP of the song), the artists (a click on a name opens that artist's page), a heart that shows and toggles whether the track is liked, shuffle, previous, play/pause, next, repeat, seek slider, queue, device picker and volume. `space` toggles play and pause, `Ctrl` with left or right skips, `Ctrl` with up or down changes the volume.
 
 ### Quick sound controls in the player bar
 
-Two icons in the player bar open a small popup, so you do not have to go to Settings: the sliders icon switches the equalizer on or off, picks a preset, sets the loudness balance and the limiter; the headphones icon lists the audio outputs of the built-in player (with "Refresh" after plugging something in). A click anywhere else or `Esc` closes the popup. Sliders and presets of your own stay in Settings ("All equalizer settings" opens it).
+Two icons in the player bar open a small popup, so you do not have to go to Settings: the sliders icon switches the equalizer on or off, picks a preset, sets the loudness balance and the limiter; the headphones icon lists the audio outputs of the built-in player (with "Refresh" after plugging something in). A click anywhere else or `Esc` closes the popup. Sliders and presets of your own stay in Settings ("All equalizer settings" opens it). The equalizer and the output only change the built-in player ("Cr1TiFy"). When the sound plays on another device, for example the Spotify app on the same computer, the popups say so and offer "Play on Cr1TiFy instead".
 
 ### Equalizer
 
@@ -202,7 +204,7 @@ for line in sys.stdin:
 
 ### Search
 
-The search field sits in the title bar and is always there, like in Spotify (`Ctrl+K` jumps into it). While you type, a list drops down with artists, songs, albums and playlists that fit; click one to open it (a song plays, an artist or playlist starts, an album opens), use the arrow keys and Enter, or press Enter on the text to see all song results on the results page. `Esc` closes the list.
+The search field sits in the title bar and is always there, like in Spotify (`Ctrl+K` jumps into it). While you type, a list drops down with artists, songs, albums and playlists that fit; click one to open it (a song plays, an artist or playlist starts, an album opens), use the arrow keys and Enter, or press Enter on the text to see the results page: chips for All, Songs, Artists and Albums, with cards that open the artist page or the album. `Esc` closes the list.
 
 ### Home, queue and statistics
 
@@ -222,7 +224,7 @@ The window looks for a newer release on GitHub when it starts (switch it off in 
 
 ### Releases (GitHub Actions)
 
-`.github/workflows/release.yml` builds the Windows programs. Push a tag that matches the version in `Cargo.toml` and it tests, builds and publishes a release with `cr1tify-gui-windows-x64.exe`, `cr1tify-windows-x64.exe` and `SHA256SUMS.txt`:
+`.github/workflows/release.yml` builds the Windows programs. Push a tag that matches the version in `Cargo.toml` and it builds only the window and publishes a release with `cr1tify-gui-windows-x64.exe` and `SHA256SUMS.txt` (no tests and no CLI, to keep it fast: run `cargo test --features gui` before tagging):
 
 ```powershell
 git tag v0.1.0
