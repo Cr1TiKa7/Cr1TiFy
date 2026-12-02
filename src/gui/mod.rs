@@ -1329,15 +1329,15 @@ impl GuiApp {
         let name_w = name_galley.size().x.min(max_w);
         let clip = Rect::from_min_size(pos2(text_x, mid - 40.0), vec2(max_w, 80.0));
         let painter = ui.painter().with_clip_rect(clip);
-        let name_y = if artist.is_empty() { mid } else { mid - 10.0 };
+        let name_y = if artist.is_empty() { mid } else { icon_line(area) };
         painter.galley(pos2(text_x, name_y - name_galley.size().y / 2.0), name_galley, text);
         if !artist.is_empty() {
-            painter.text(pos2(text_x, mid + 10.0), Align2::LEFT_CENTER, artist, FontId::proportional(12.0), muted);
+            painter.text(pos2(text_x, icon_line(area) + 20.0), Align2::LEFT_CENTER, artist, FontId::proportional(12.0), muted);
         }
         if self.app.current_track().is_some() {
             let liked = self.app.is_current_liked();
             let color = if liked { th.color(&["accent"], Color32::GREEN) } else { th.color(&["icon"], Color32::WHITE) };
-            let heart = Rect::from_center_size(pos2(text_x + name_w + 24.0, mid), vec2(30.0, 30.0));
+            let heart = Rect::from_center_size(pos2(text_x + name_w + 24.0, icon_line(area)), vec2(30.0, 30.0));
             let resp = ui.interact(heart, ui.scope_id().with("heart"), Sense::click());
             icons::paint(ui.painter(), heart.shrink(5.0), Icon::Heart, if resp.hovered() && !liked { text } else { color }, liked);
             if resp.clicked() {
@@ -1354,12 +1354,17 @@ impl GuiApp {
         let shuffle = self.app.playback.as_ref().and_then(|p| p.shuffle_state).unwrap_or(false);
         let repeat_on = self.app.playback.as_ref().and_then(|p| p.repeat_state.as_deref()).is_some_and(|r| r != "off");
 
-        // The controls and the position row are one block, centered in the bar.
-        ui.add_space(((ui.available_height() - 64.0) / 2.0).max(0.0));
-        // Centered row of controls: four icons of 32, a 40 px play button, five gaps of 8.
-        let total = 4.0 * 32.0 + 40.0 + 4.0 * 8.0;
-        ui.horizontal(|ui| {
-            ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+        let area = ui.max_rect();
+        let line = icon_line(area);
+        // Two rows with fixed positions: the controls on the icon line, the position below.
+        let controls = Rect::from_center_size(pos2(area.center().x, line), vec2(area.width(), 40.0));
+        let position = Rect::from_center_size(pos2(area.center().x, line + 33.0), vec2(area.width().min(560.0), 18.0));
+        let centered = egui::Layout::left_to_right(Align::Center);
+
+        // Four icons of 30, a 40 px play button and four gaps of 8.
+        let total = 4.0 * 30.0 + 40.0 + 4.0 * 8.0;
+        let controls = Rect::from_center_size(controls.center(), vec2(total, 40.0));
+        ui.scope_builder(UiBuilder::new().max_rect(controls).layout(centered), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if self.icon_button(ui, Icon::Shuffle, 22.0, shuffle).clicked() {
                 actions.extend(self.app.toggle_shuffle());
@@ -1369,15 +1374,18 @@ impl GuiApp {
             }
             let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
             let bp = th.style(&["button-primary"], resp.hovered());
+            // A small grow on hover makes the main button feel alive.
+            let grow = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+            let circle = Rect::from_center_size(rect.center(), rect.size() * (1.0 + 0.08 * grow));
             if let Some(bg) = bp.background {
-                paint_fill(ui.painter(), rect, ROUND, bg, None);
+                paint_fill(ui.painter(), circle, ROUND, bg, None);
             }
             if let Some(border) = bp.border_color {
-                ui.painter().circle_stroke(rect.center(), 19.0, Stroke::new(1.5, border));
+                ui.painter().circle_stroke(circle.center(), circle.width() / 2.0 - 1.0, Stroke::new(1.5, border));
             }
             icons::paint(
                 ui.painter(),
-                rect.shrink(11.0),
+                circle.shrink(11.0),
                 if playing { Icon::Pause } else { Icon::Play },
                 bp.color.unwrap_or(Color32::WHITE),
                 true,
@@ -1397,10 +1405,10 @@ impl GuiApp {
         let duration = self.app.current_track().map_or(0, |t| t.duration_ms);
         let pos = self.app.progress_ms();
         let muted = th.color(&["muted"], Color32::GRAY);
-        ui.horizontal(|ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(position).layout(centered), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.add_sized(vec2(40.0, 16.0), egui::Label::new(rich(format_duration(pos), 12.0, muted)));
-            let width = (ui.available_width() - 56.0).max(60.0);
+            let width = (ui.available_width() - 48.0).max(60.0);
             if let Some(v) = self.slider(ui, pos as f64, duration as f64, width)
                 && duration > 0
             {
@@ -1413,22 +1421,22 @@ impl GuiApp {
 
     fn player_right(&mut self, ui: &mut egui::Ui) {
         let mut actions = Vec::new();
-        ui.horizontal_centered(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if let Some(vol) = self.app.volume() {
-                    if let Some(v) = self.slider(ui, vol as f64, 100.0, 110.0) {
-                        actions.extend(self.app.set_volume_to(v as u8));
-                    }
-                    let _ = self.icon_button(ui, Icon::Volume, 20.0, false);
+        let area = ui.max_rect();
+        let row = Rect::from_center_size(pos2(area.center().x, icon_line(area)), vec2(area.width(), 30.0));
+        ui.scope_builder(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if let Some(vol) = self.app.volume() {
+                if let Some(v) = self.slider(ui, vol as f64, 100.0, 110.0) {
+                    actions.extend(self.app.set_volume_to(v as u8));
                 }
-                if self.icon_button(ui, Icon::Devices, 20.0, false).clicked() {
-                    actions.push(Action::LoadDevices);
-                }
-                if self.icon_button(ui, Icon::Queue, 20.0, section(self.app.tab) == Section::Home && self.app.tab == Tab::Queue).clicked() {
-                    actions.extend(self.app.switch_tab(Tab::Queue));
-                }
-            });
+                let _ = self.icon_button(ui, Icon::Volume, 20.0, false);
+            }
+            if self.icon_button(ui, Icon::Devices, 20.0, false).clicked() {
+                actions.push(Action::LoadDevices);
+            }
+            if self.icon_button(ui, Icon::Queue, 20.0, section(self.app.tab) == Section::Home && self.app.tab == Tab::Queue).clicked() {
+                actions.extend(self.app.switch_tab(Tab::Queue));
+            }
         });
         self.run(actions);
     }
@@ -1533,6 +1541,12 @@ impl GuiApp {
 }
 
 /// Downloads and decodes a card image in the background. A failure is reported as `image: None`.
+/// The horizontal line all icons of the player bar sit on: a little above the bar's middle,
+/// because the position slider takes the space below the controls.
+fn icon_line(bar: Rect) -> f32 {
+    bar.center().y - 10.0
+}
+
 fn build_player_view(frame: &eframe::Frame, url: &str) -> std::result::Result<wry::WebView, String> {
     use wry::{WebViewBuilder, dpi::{LogicalPosition, LogicalSize}, WebContext};
     #[cfg(windows)]
