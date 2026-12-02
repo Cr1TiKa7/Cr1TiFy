@@ -304,6 +304,9 @@ async fn route(req: &Request, prefix: &str, client: &Client, notify: &(dyn Fn(No
 }
 
 fn apply_status(status: StatusBody, client: &Client, notify: &(dyn Fn(Notice) + Send + Sync)) {
+    if status.kind != "debug" && std::env::var_os("CR1TIFY_PLAYER_DEBUG").is_some() {
+        eprintln!("[player] {}: {}", status.kind, status.text);
+    }
     match (status.kind.as_str(), status.device_id) {
         ("ready", Some(id)) => {
             client.set_fallback_device(Some(id));

@@ -12,7 +12,6 @@ mod audio_name;
 mod eq_view;
 mod icons;
 mod lyrics_view;
-mod player_runtime;
 pub mod theme;
 
 use std::{
@@ -31,12 +30,13 @@ use tokio::sync::mpsc;
 use crate::{
     client::Client,
     error::{Error, Result},
-    models::{PlayTarget, format_duration, pick_image},
+    models::{Album, PlayTarget, format_duration, pick_image},
     tui::{
         self,
         app::{Action, App, Msg, Tab},
     },
 };
+use crate::release_radar;
 use icons::Icon;
 use lyrics_view::{LyricsAnswer, LyricsState};
 use theme::{DEFAULT_THEME, Fill, Layout, ROUND, Theme, ThemeSource};
@@ -250,25 +250,25 @@ pub fn playlist_cards(app: &App) -> Vec<Card> {
         .collect()
 }
 
+/// The new releases of the followed artists, with month and day of the release.
+pub fn radar_cards(app: &App) -> Vec<Card> {
+    app.radar.iter().map(|a| album_card(a, 5..10)).collect()
+}
+
 pub fn album_cards(app: &App) -> Vec<Card> {
-    app.albums
-        .iter()
-        .map(|a| {
-            let year = a.release_date.as_deref().and_then(|d| d.get(..4)).unwrap_or("");
-            let artists = a.artists.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ");
-            Card {
-                title: a.name.clone(),
-                subtitle: [year, artists.as_str()]
-                    .iter()
-                    .filter(|s| !s.is_empty())
-                    .copied()
-                    .collect::<Vec<_>>()
-                    .join(" \u{b7} "),
-                uri: a.uri.clone(),
-                image: image_url(&a.images),
-            }
-        })
-        .collect()
+    app.albums.iter().map(|a| album_card(a, 0..4)).collect()
+}
+
+/// A card for an album. `date` is the part of the release date that shows.
+fn album_card(a: &Album, date: std::ops::Range<usize>) -> Card {
+    let date = a.release_date.as_deref().and_then(|d| d.get(date)).unwrap_or("");
+    let artists = a.artists.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ");
+    Card {
+        title: a.name.clone(),
+        subtitle: [date, artists.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" \u{b7} "),
+        uri: a.uri.clone(),
+        image: image_url(&a.images),
+    }
 }
 
 pub fn artist_cards(app: &App) -> Vec<Card> {
@@ -391,6 +391,8 @@ struct GuiApp {
     theme_dirty: bool,
     /// The library tab the sidebar entry leads back to.
     library_tab: Tab,
+    /// The day the Release Radar was last opened, for the Friday reminder.
+    radar_seen: Option<u64>,
     show_settings: bool,
     /// The lyrics page is open instead of the normal content.
     show_lyrics: bool,
@@ -453,6 +455,7 @@ impl GuiApp {
             last_theme_check: Instant::now(),
             theme_dirty: true,
             library_tab: Tab::Playlists,
+            radar_seen: release_radar::load_seen(),
             show_settings: false,
             show_lyrics: false,
             lyrics: HashMap::new(),
@@ -479,6 +482,7 @@ impl GuiApp {
             Action::LoadPlaylists,
             Action::LoadAlbums { offset: 0 },
             Action::LoadArtists { after: None },
+            Action::LoadRadar,
         ]);
         if built_in_player {
             let tx = this.tx.clone();
@@ -498,10 +502,6 @@ impl GuiApp {
         let Some(rx) = &self.player_url else { return };
         let Ok(url) = rx.try_recv() else { return };
         self.player_url = None;
-        if let Some(runtime) = player_runtime::prepare() {
-            // SAFETY: set once before the web view exists, nothing reads it concurrently.
-            unsafe { std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", runtime) };
-        }
         match build_player_view(frame, &url) {
             Ok(view) => {
                 self.player_view = Some(view);
@@ -511,6 +511,28 @@ impl GuiApp {
                 let _ = self.tx.send(Msg::Error(format!("Built-in player: {e}")));
             }
         }
+    }
+
+    /// Whether new releases are waiting and the radar was not opened since the last Friday.
+    fn radar_due(&self) -> bool {
+        !self.app.radar.is_empty() && release_radar::reminder_due(self.radar_seen, release_radar::today())
+    }
+
+    fn mark_radar_seen(&mut self) {
+        let today = release_radar::today();
+        self.radar_seen = Some(today);
+        release_radar::save_seen(today);
+    }
+
+    /// Opens an album from the radar. It is not in the saved albums, so it loads directly.
+    fn open_radar_album(&mut self, idx: usize) -> Vec<Action> {
+        let Some(album) = self.app.radar.get(idx) else { return Vec::new() };
+        let Some(id) = album.id.clone() else { return Vec::new() };
+        let load = Action::LoadAlbum { id, name: album.name.clone(), uri: album.uri.clone(), offset: 0 };
+        self.library_tab = Tab::Albums;
+        let mut actions = self.app.switch_tab(Tab::Albums);
+        actions.push(load);
+        actions
     }
 
     fn spotube(&self) -> bool {
@@ -550,7 +572,12 @@ impl GuiApp {
                     self.thumbs.insert(url, thumb);
                 }
                 other => {
+                    let before = self.app.current_track().map(|t| t.uri.clone());
                     self.app.apply(other);
+                    // The open queue shifts when the track changes.
+                    if self.app.tab == Tab::Queue && self.app.current_track().map(|t| t.uri.clone()) != before {
+                        self.run(vec![Action::LoadQueue]);
+                    }
                     if let Some(url) = self.app.take_cover_request() {
                         tui::spawn_cover_load(self.client.clone(), self.tx.clone(), url);
                     }
@@ -773,7 +800,12 @@ impl GuiApp {
             ui.spacing_mut().item_spacing.y = 4.0;
             let current = section(self.app.tab);
             let lyrics = self.show_lyrics;
-            if self.sidebar_item(ui, Icon::Home, "Browse", !lyrics && self.app.tab == Tab::Playing).clicked() {
+            let browse = self.sidebar_item(ui, Icon::Home, "Browse", !lyrics && self.app.tab == Tab::Playing);
+            if self.radar_due() {
+                let dot = pos2(browse.rect.right() - 24.0, browse.rect.center().y);
+                ui.painter().circle_filled(dot, 4.0, th.color(&["accent"], Color32::GREEN));
+            }
+            if browse.clicked() {
                 self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(Tab::Playing));
             }
@@ -781,9 +813,14 @@ impl GuiApp {
                 self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(Tab::Search));
             }
-            if self.sidebar_item(ui, Icon::Library, "Library", !lyrics && current == Section::Library).clicked() {
+            let liked = self.app.tab == Tab::Liked;
+            if self.sidebar_item(ui, Icon::Library, "Library", !lyrics && current == Section::Library && !liked).clicked() {
                 self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(self.library_tab));
+            }
+            if self.sidebar_item(ui, Icon::Heart, "Liked Songs", !lyrics && liked).clicked() {
+                self.show_lyrics = false;
+                actions.extend(self.app.switch_tab(Tab::Liked));
             }
             if self.sidebar_item(ui, Icon::Queue, "Queue", !lyrics && self.app.tab == Tab::Queue).clicked() {
                 self.show_lyrics = false;
@@ -856,9 +893,14 @@ impl GuiApp {
                 self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(Tab::Search));
             }
-            if self.sidebar_item(ui, Icon::Library, "Your Library", !lyrics && current == Section::Library).clicked() {
+            let liked = self.app.tab == Tab::Liked;
+            if self.sidebar_item(ui, Icon::Library, "Your Library", !lyrics && current == Section::Library && !liked).clicked() {
                 self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(self.library_tab));
+            }
+            if self.sidebar_item(ui, Icon::Heart, "Liked Songs", !lyrics && liked).clicked() {
+                self.show_lyrics = false;
+                actions.extend(self.app.switch_tab(Tab::Liked));
             }
 
             ui.add_space(18.0);
@@ -1112,36 +1154,50 @@ impl GuiApp {
         let text = th.color(&["title"], Color32::WHITE);
         let muted = th.color(&["muted"], Color32::GRAY);
         let sections = [
-            ("Your playlists", playlist_cards(&self.app), Tab::Playlists),
-            ("Saved albums", album_cards(&self.app), Tab::Albums),
-            ("Artists you follow", artist_cards(&self.app), Tab::Artists),
+            (Shelf::Radar, "New releases", radar_cards(&self.app)),
+            (Shelf::Playlists, "Your playlists", playlist_cards(&self.app)),
+            (Shelf::Albums, "Saved albums", album_cards(&self.app)),
+            (Shelf::Artists, "Artists you follow", artist_cards(&self.app)),
         ];
-        if sections.iter().all(|(_, items, _)| items.is_empty()) {
+        if sections.iter().all(|(_, _, items)| items.is_empty()) {
             ui.label(rich("Loading...", 14.0, muted));
             return;
         }
         let mut actions = Vec::new();
         let cols = self.card_columns(ui.available_width());
         let h = self.card_height();
+        let due = self.radar_due();
+        let accent = th.color(&["accent"], Color32::GREEN);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for (n, (title, items, tab)) in sections.iter().enumerate() {
+            for (n, (shelf, title, items)) in sections.iter().enumerate() {
                 if items.is_empty() {
                     continue;
                 }
-                ui.label(rich(*title, 22.0, text));
+                ui.horizontal(|ui| {
+                    ui.label(rich(*title, 22.0, text));
+                    if *shelf == Shelf::Radar && due {
+                        // The Friday reminder, until a release of the radar was opened.
+                        ui.label(rich("NEW", 12.0, accent));
+                    }
+                });
                 ui.add_space(8.0);
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
                 for (i, card) in items.iter().take(cols).enumerate() {
                     let rect = self.card_rect(row, i);
                     // The id has to differ between the rows.
-                    match self.card(ui, rect, n * 1000 + i, card, *tab == Tab::Artists) {
-                        Some(CardEvent::Open) => match tab {
-                            Tab::Playlists => actions.extend(self.open_playlist(i)),
-                            Tab::Albums => actions.extend(self.open_album(i)),
-                            _ => actions.push(Action::Play(PlayTarget::Context(card.uri.clone()))),
+                    let event = self.card(ui, rect, n * 1000 + i, card, *shelf == Shelf::Artists);
+                    match event {
+                        Some(CardEvent::Open) => match shelf {
+                            Shelf::Playlists => actions.extend(self.open_playlist(i)),
+                            Shelf::Albums => actions.extend(self.open_album(i)),
+                            Shelf::Radar => actions.extend(self.open_radar_album(i)),
+                            Shelf::Artists => actions.push(Action::Play(PlayTarget::Context(card.uri.clone()))),
                         },
                         Some(CardEvent::Play) => actions.push(Action::Play(PlayTarget::Context(card.uri.clone()))),
                         None => {}
+                    }
+                    if *shelf == Shelf::Radar && event.is_some() {
+                        self.mark_radar_seen();
                     }
                 }
                 ui.add_space(18.0);
@@ -1368,7 +1424,9 @@ impl GuiApp {
                 );
                 painter.text(pos2(rect.right() - 16.0, mid), Align2::RIGHT_CENTER, &row.extra, FontId::proportional(13.0), muted);
 
-                if resp.double_clicked() {
+                // The play icon that shows on hover plays with one click, like in Spotify.
+                let on_icon = resp.interact_pointer_pos().is_some_and(|p| p.x < rect.left() + TRACK_PLAY_ZONE);
+                if resp.double_clicked() || (resp.clicked() && on_icon) {
                     actions.extend(self.app.select(i));
                     actions.extend(self.app.activate());
                 } else if resp.clicked() {
@@ -1967,6 +2025,18 @@ fn shortcut_actions(app: &mut App, pressed: &dyn Fn(egui::Key, bool) -> bool) ->
     actions
 }
 
+/// Width of the number column of a track row, where the hover play icon sits.
+const TRACK_PLAY_ZONE: f32 = 52.0;
+
+/// The rows of the Spotube home page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shelf {
+    Radar,
+    Playlists,
+    Albums,
+    Artists,
+}
+
 /// Icon buttons in the player bar: 20px glyph, 4px unpainted margin on each side, 6px gap.
 const ICON_MARGIN: f32 = 4.0;
 const ICON_CELL: f32 = 20.0 + 2.0 * ICON_MARGIN;
@@ -2403,6 +2473,33 @@ mod tests {
                 frame(&mut gui, &ctx);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_home_page_shows_new_releases_and_the_friday_reminder() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        gui.app.tab = Tab::Playing;
+        // Nothing new: no row and nothing to remind of.
+        gui.radar_seen = None;
+        assert!(!gui.radar_due());
+        frame(&mut gui, &ctx);
+
+        gui.app.apply(Msg::Radar(vec![album("r1"), album("r2")]));
+        assert_eq!(radar_cards(&gui.app).len(), 2);
+        assert!(gui.radar_due(), "never opened, so a reminder waits");
+        gui.radar_seen = Some(release_radar::today());
+        assert!(!gui.radar_due(), "opened today");
+        gui.radar_seen = None;
+        for index in 0..gui.sources.len() {
+            gui.set_theme(index);
+            frame(&mut gui, &ctx);
+            frame(&mut gui, &ctx);
+        }
+        // An album of the radar opens straight into its track list.
+        let actions = gui.open_radar_album(1);
+        assert!(actions.iter().any(|a| matches!(a, Action::LoadAlbum { .. })));
     }
 
     #[tokio::test]

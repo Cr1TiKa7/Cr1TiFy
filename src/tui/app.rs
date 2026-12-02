@@ -59,6 +59,23 @@ impl Tab {
     }
 }
 
+/// How long a value the user just changed wins over what the server still reports.
+/// Spotify needs a moment to reflect a change, polls in between show the old value.
+const HOLD: std::time::Duration = std::time::Duration::from_secs(4);
+
+#[derive(Default)]
+struct Held {
+    volume: Option<(u32, Instant)>,
+    seek: Option<Instant>,
+    playing: Option<(bool, Instant)>,
+    shuffle: Option<(bool, Instant)>,
+    repeat: Option<(String, Instant)>,
+}
+
+fn fresh(at: Instant) -> bool {
+    at.elapsed() < HOLD
+}
+
 /// Something the runner has to do against the API.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -81,6 +98,8 @@ pub enum Action {
     /// Loads followed artists, continuing after the cursor of the previous page.
     LoadArtists { after: Option<String> },
     LoadQueue,
+    /// Looks up the newest releases of the followed artists.
+    LoadRadar,
     /// Loads the display name of the logged in user.
     LoadMe,
     /// Asks whether the track with this URI is in the Liked Songs.
@@ -135,6 +154,8 @@ pub enum Msg {
     /// A page of followed artists. `next` is the cursor for the following page.
     Artists { artists: Vec<Artist>, total: u32, next: Option<String>, append: bool },
     Queue(Queue),
+    /// The newest releases of the followed artists, newest first.
+    Radar(Vec<Album>),
     /// The display name of the logged in user.
     Me(String),
     /// Whether the track with this URI is in the Liked Songs.
@@ -201,6 +222,8 @@ pub struct App {
     pub tab: Tab,
     pub playback: Option<PlaybackState>,
     playback_at: Instant,
+    /// Values the user just changed, so a late server answer does not flip them back.
+    held: Held,
     pub playlists: Vec<Playlist>,
     pub detail: Option<DetailView>,
     pub albums: Vec<Album>,
@@ -215,6 +238,8 @@ pub struct App {
     /// A page request is in flight, so no second one is started.
     loading_more: bool,
     pub queue: Option<Queue>,
+    /// New releases of the followed artists, for the home page.
+    pub radar: Vec<Album>,
     pub search_input: String,
     pub search_editing: bool,
     pub search_results: Vec<Track>,
@@ -246,6 +271,7 @@ impl App {
             tab: Tab::Playing,
             playback: None,
             playback_at: Instant::now(),
+            held: Held::default(),
             playlists: Vec::new(),
             detail: None,
             albums: Vec::new(),
@@ -259,6 +285,7 @@ impl App {
             artists_next: None,
             loading_more: false,
             queue: None,
+            radar: Vec::new(),
             search_input: String::new(),
             search_editing: false,
             search_results: Vec::new(),
@@ -370,6 +397,38 @@ impl App {
         self.playback.as_ref()?.device.as_ref()?.volume_percent
     }
 
+    /// Puts the values the user changed a moment ago back over a fresh server answer.
+    fn keep_held(&mut self, progress: u64, same_track: bool) {
+        let Some(p) = &mut self.playback else { return };
+        if let Some((v, at)) = self.held.volume
+            && fresh(at)
+            && let Some(d) = &mut p.device
+        {
+            d.volume_percent = Some(v);
+        }
+        if let Some(at) = self.held.seek
+            && fresh(at)
+            && same_track
+        {
+            p.progress_ms = Some(progress);
+        }
+        if let Some((on, at)) = self.held.playing
+            && fresh(at)
+        {
+            p.is_playing = on;
+        }
+        if let Some((on, at)) = self.held.shuffle
+            && fresh(at)
+        {
+            p.shuffle_state = Some(on);
+        }
+        if let Some((mode, at)) = &self.held.repeat
+            && fresh(*at)
+        {
+            p.repeat_state = Some(mode.clone());
+        }
+    }
+
     fn set_progress(&mut self, ms: u64) {
         if let Some(p) = &mut self.playback {
             p.progress_ms = Some(ms);
@@ -458,6 +517,7 @@ impl App {
         let duration = track.duration_ms;
         let target = if duration > 0 { ms.min(duration.saturating_sub(1000)) } else { ms };
         self.set_progress(target);
+        self.held.seek = Some(Instant::now());
         vec![Action::Seek(target)]
     }
 
@@ -772,7 +832,21 @@ impl App {
                 }
                 _ => Vec::new(),
             },
-            Tab::Playing | Tab::Queue => Vec::new(),
+            // Spotify cannot jump inside the queue, so play the chosen track followed by the
+            // rest of the queue, in the same order.
+            Tab::Queue => {
+                let uris: Vec<String> = self
+                    .queue
+                    .iter()
+                    .flat_map(|q| q.queue.iter())
+                    .skip(sel)
+                    .take(LIKED_PLAY_BATCH)
+                    .filter(|t| !t.uri.is_empty())
+                    .map(|t| t.uri.clone())
+                    .collect();
+                if uris.is_empty() { Vec::new() } else { vec![Action::Play(PlayTarget::Uris(uris))] }
+            }
+            Tab::Playing => Vec::new(),
         }
     }
 
@@ -783,12 +857,14 @@ impl App {
             }
             let progress = self.progress_ms();
             self.set_progress(progress);
+            self.held.playing = Some((false, Instant::now()));
             vec![Action::Pause]
         } else {
             if let Some(p) = &mut self.playback {
                 p.is_playing = true;
             }
             self.playback_at = Instant::now();
+            self.held.playing = Some((true, Instant::now()));
             vec![Action::Play(PlayTarget::Resume)]
         }
     }
@@ -805,6 +881,7 @@ impl App {
         if let Some(d) = self.playback.as_mut().and_then(|p| p.device.as_mut()) {
             d.volume_percent = Some(new as u32);
         }
+        self.held.volume = Some((new as u32, Instant::now()));
         vec![Action::SetVolume(new)]
     }
 
@@ -816,6 +893,7 @@ impl App {
         let target = (self.progress_ms() as i64 + delta_ms).max(0) as u64;
         let target = if duration > 0 { target.min(duration.saturating_sub(1000)) } else { target };
         self.set_progress(target);
+        self.held.seek = Some(Instant::now());
         vec![Action::Seek(target)]
     }
 
@@ -825,6 +903,7 @@ impl App {
         };
         let new = !p.shuffle_state.unwrap_or(false);
         p.shuffle_state = Some(new);
+        self.held.shuffle = Some((new, Instant::now()));
         vec![Action::SetShuffle(new)]
     }
 
@@ -838,6 +917,7 @@ impl App {
             _ => RepeatMode::Off,
         };
         p.repeat_state = Some(next.as_str().to_owned());
+        self.held.repeat = Some((next.as_str().to_owned(), Instant::now()));
         vec![Action::SetRepeat(next)]
     }
 
@@ -848,8 +928,12 @@ impl App {
         match msg {
             Msg::Key(_) => {}
             Msg::Playback(state) => {
+                let progress = self.progress_ms();
+                let before = self.current_track().map(|t| t.uri.clone());
                 self.playback = state;
                 self.playback_at = Instant::now();
+                let same_track = self.current_track().map(|t| t.uri.clone()) == before;
+                self.keep_held(progress, same_track);
             }
             Msg::Playlists(list) => self.playlists = list,
             Msg::DetailTracks { tab, name, uri, tracks, total, offset, append } => {
@@ -900,6 +984,7 @@ impl App {
                 self.artists_next = next;
             }
             Msg::Queue(q) => self.queue = Some(q),
+            Msg::Radar(albums) => self.radar = albums,
             Msg::Me(name) => self.user_name = Some(name),
             Msg::LikedState { uri, liked } => {
                 // Only the answer for the track that is playing now counts.
@@ -1063,6 +1148,54 @@ mod tests {
         assert_eq!(app.handle_key(key('+')), vec![Action::SetVolume(100)]);
         assert_eq!(app.volume(), Some(100));
         assert_eq!(app.handle_key(key('-')), vec![Action::SetVolume(95)]);
+    }
+
+    #[test]
+    fn activating_a_queue_row_plays_it_and_the_rest() {
+        let mut app = App::new();
+        app.tab = Tab::Queue;
+        app.apply(Msg::Queue(Queue { currently_playing: None, queue: vec![track("q1"), track("q2"), track("q3")] }));
+        app.selected[Tab::Queue.index()] = 1;
+        assert_eq!(
+            app.activate(),
+            vec![Action::Play(PlayTarget::Uris(vec!["spotify:track:q2".into(), "spotify:track:q3".into()]))]
+        );
+        app.selected[Tab::Queue.index()] = 7;
+        assert!(app.activate().is_empty());
+    }
+
+    #[test]
+    fn a_stale_server_answer_does_not_undo_what_the_user_just_changed() {
+        let mut app = App::new();
+        let mut state = playing_state();
+        state.is_playing = false; // no local progress drift in the test
+        app.apply(Msg::Playback(Some(state.clone())));
+        app.seek_to(120_000);
+        app.set_volume_to(80);
+        app.toggle_shuffle();
+        // Spotify still reports the old values for a moment.
+        app.apply(Msg::Playback(Some(state.clone())));
+        assert_eq!(app.progress_ms(), 120_000);
+        assert_eq!(app.volume(), Some(80));
+        assert_eq!(app.playback.as_ref().unwrap().shuffle_state, Some(true));
+        // A different track is never stuck at the old position.
+        let mut next = state;
+        next.item = Some(track("b"));
+        next.progress_ms = Some(0);
+        app.apply(Msg::Playback(Some(next)));
+        assert_eq!(app.progress_ms(), 0);
+    }
+
+    #[test]
+    fn the_server_wins_again_after_the_hold_time() {
+        let mut app = App::new();
+        let mut state = playing_state();
+        state.is_playing = false;
+        app.apply(Msg::Playback(Some(state.clone())));
+        app.set_volume_to(80);
+        app.held.volume = Some((80, Instant::now() - HOLD - std::time::Duration::from_millis(1)));
+        app.apply(Msg::Playback(Some(state)));
+        assert_eq!(app.volume(), Some(50));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::{
     auth::{self, Session, SessionStore, TOKEN_URL},
     error::{Error, Result},
     models::{
-        Artist, CursorPage, Device, Episode, FollowedArtists, Page, PlayTarget, PlaybackState, Playlist,
+        Album, Artist, CursorPage, Device, Episode, FollowedArtists, Page, PlayTarget, PlaybackState, Playlist,
         PlaylistItem, Queue, RepeatMode, SavedAlbum, SavedShow, SavedTrack, SearchResults, SearchType,
         Track,
         User,
@@ -266,6 +266,15 @@ impl Client {
         self.get(
             &format!("/albums/{album_id}/tracks"),
             &[("limit", limit.to_string()), ("offset", offset.to_string())],
+        )
+        .await
+    }
+
+    /// The albums and singles of an artist, newest first.
+    pub async fn artist_albums(&self, artist_id: &str, limit: u32) -> Result<Page<Album>> {
+        self.get(
+            &format!("/artists/{artist_id}/albums"),
+            &[("include_groups", "album,single".to_owned()), ("limit", limit.to_string())],
         )
         .await
     }

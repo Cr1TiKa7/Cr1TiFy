@@ -19,7 +19,7 @@ use tokio::{sync::mpsc, time};
 use crate::{
     client::Client,
     error::Result,
-    models::{SearchType, Track},
+    models::{Album, SearchType, Track},
 };
 use app::{Action, App, Msg, Tab};
 
@@ -144,6 +144,20 @@ pub fn dispatch(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, action: Act
     });
 }
 
+/// The releases of the last weeks of the (up to 50) followed artists. One request per
+/// artist, one after the other, in the background.
+async fn load_radar(client: &Client) -> Result<Vec<Album>> {
+    let artists = client.followed_artists(PAGE, None).await?.items;
+    let mut albums = Vec::new();
+    for id in artists.into_iter().filter_map(|a| a.id) {
+        // One artist failing must not hide the others.
+        if let Ok(page) = client.artist_albums(&id, 10).await {
+            albums.extend(page.items);
+        }
+    }
+    Ok(crate::release_radar::recent(albums, crate::release_radar::today()))
+}
+
 /// Performs one action. Loads return the data as a message, commands return nothing.
 async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
     match action {
@@ -230,6 +244,7 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
             return Ok(Some(Msg::Notice("Removed from Liked Songs".into())));
         }
         Action::LoadQueue => return Ok(Some(Msg::Queue(client.queue().await?))),
+        Action::LoadRadar => return Ok(Some(Msg::Radar(load_radar(client).await?))),
         Action::CheckLiked(uri) => {
             let liked = client.in_library(std::slice::from_ref(&uri)).await?.first().copied().unwrap_or(false);
             return Ok(Some(Msg::LikedState { uri, liked }));
