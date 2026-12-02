@@ -45,7 +45,7 @@
 .card:hover  { background: rgba(255, 255, 255, 0.07); }
 .card-image  { border-radius: 4px; }
 .card-image.round { border-radius: 50%; }
-.card-play   { background: var(--accent); color: #000000; }
+.card-play   { background: var(--accent); color: var(--on-accent, #000000); }
 
 .row           { color: var(--text); border-radius: 4px; height: 44px; font-size: 14px; }
 .row:hover     { background: var(--hover); }

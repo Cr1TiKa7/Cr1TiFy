@@ -104,6 +104,13 @@ pub struct Theme {
 
 impl Theme {
     pub fn parse(name: &str, css: &str) -> Theme {
+        Self::parse_with_accent(name, css, None)
+    }
+
+    /// Like [`Theme::parse`], with the accent color of the theme replaced by `accent`.
+    /// Themes can use `--on-accent` (readable text on the accent), `--accent-hover`,
+    /// `--accent-ink` (accent colored text) and `--accent-soft` (a see-through accent for backgrounds).
+    pub fn parse_with_accent(name: &str, css: &str, accent: Option<Color32>) -> Theme {
         let mut warnings = Vec::new();
         let blocks = blocks(&strip_comments(css), &mut warnings);
 
@@ -115,6 +122,21 @@ impl Theme {
                     vars.insert(prop.clone(), value.clone());
                 }
             }
+        }
+
+        if let Some(c) = accent {
+            let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+            let light = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32 > 150.0;
+            let hover = Color32::from_rgb(
+                c.r() + ((255 - c.r()) as f32 * 0.22) as u8,
+                c.g() + ((255 - c.g()) as f32 * 0.22) as u8,
+                c.b() + ((255 - c.b()) as f32 * 0.22) as u8,
+            );
+            vars.insert("--accent".into(), hex(c));
+            vars.insert("--accent-hover".into(), hex(hover));
+            vars.insert("--on-accent".into(), if light { "#000000" } else { "#ffffff" }.into());
+            vars.insert("--accent-ink".into(), hex(c));
+            vars.insert("--accent-soft".into(), format!("rgba({}, {}, {}, 0.22)", c.r(), c.g(), c.b()));
         }
 
         let layout = match vars.get("--layout").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
@@ -393,18 +415,23 @@ pub struct ThemeSource {
 
 impl ThemeSource {
     pub fn load(&self) -> Theme {
+        self.load_with_accent(None)
+    }
+
+    /// Loads the theme with its accent color replaced by `accent`, if given.
+    pub fn load_with_accent(&self, accent: Option<Color32>) -> Theme {
         match &self.path {
             Some(path) => match std::fs::read_to_string(path) {
-                Ok(css) => Theme::parse(&self.name, &css),
+                Ok(css) => Theme::parse_with_accent(&self.name, &css, accent),
                 Err(e) => {
-                    let mut t = Theme::parse(&self.name, "");
+                    let mut t = Theme::parse_with_accent(&self.name, "", accent);
                     t.warnings.push(format!("cannot read {}: {e}", path.display()));
                     t
                 }
             },
             None => {
                 let css = BUILTIN.iter().find(|(n, _)| *n == self.name).map_or("", |(_, c)| c);
-                Theme::parse(&self.name, css)
+                Theme::parse_with_accent(&self.name, css, accent)
             }
         }
     }
@@ -454,6 +481,22 @@ mod tests {
 
     fn c(r: u8, g: u8, b: u8) -> Color32 {
         Color32::from_rgb(r, g, b)
+    }
+
+    #[test]
+    fn an_accent_replaces_the_one_of_the_theme() {
+        let css = ":root { --accent: #ff0000; } .accent { color: var(--accent); } .card-play { background: var(--accent); color: var(--on-accent, #123456); }";
+        let own = Theme::parse("t", css);
+        assert_eq!(own.color(&["accent"], Color32::BLACK), Color32::from_rgb(255, 0, 0));
+        assert_eq!(own.color(&["card-play"], Color32::BLACK), Color32::from_rgb(0x12, 0x34, 0x56));
+
+        let blue = Color32::from_rgb(30, 144, 255);
+        let themed = Theme::parse_with_accent("t", css, Some(blue));
+        assert_eq!(themed.color(&["accent"], Color32::BLACK), blue);
+        // White text on a dark accent, black text on a light one.
+        assert_eq!(themed.color(&["card-play"], Color32::BLACK), Color32::WHITE);
+        let light = Theme::parse_with_accent("t", css, Some(Color32::from_rgb(255, 230, 80)));
+        assert_eq!(light.color(&["card-play"], Color32::WHITE), Color32::BLACK);
     }
 
     #[test]

@@ -6,7 +6,7 @@
   --text: #1d1d1d;
   --muted: #757575;
   --hover: rgba(0, 0, 0, 0.06);
-  --selected: rgba(67, 160, 71, 0.18);
+  --selected: var(--accent-soft, rgba(67, 160, 71, 0.18));
 }
 
 .body        { background: #f7f7f7; color: var(--text); font-size: 14px; }
@@ -16,7 +16,7 @@
 .sidebar     { background: #ffffff; color: var(--muted); width: 200px; }
 .sidebar-item        { color: #424242; font-size: 14px; border-radius: 8px; }
 .sidebar-item:hover  { color: var(--text); background: var(--hover); }
-.sidebar-item.active { color: #2e7d32; background: rgba(67, 160, 71, 0.18); }
+.sidebar-item.active { color: var(--accent-ink, #2e7d32); background: var(--accent-soft, rgba(67, 160, 71, 0.18)); }
 .sidebar-heading     { color: var(--muted); font-size: 11px; }
 .sidebar-caption     { color: var(--muted); font-size: 10px; }
 
@@ -31,7 +31,7 @@
 .card:hover  { background: rgba(0, 0, 0, 0.05); }
 .card-image  { border-radius: 10px; }
 .card-image.round { border-radius: 50%; }
-.card-play   { background: var(--accent); color: #ffffff; }
+.card-play   { background: var(--accent); color: var(--on-accent, #ffffff); }
 
 .row           { color: var(--text); border-radius: 8px; height: 44px; font-size: 14px; }
 .row:hover     { background: var(--hover); }
@@ -46,8 +46,8 @@
 
 .button           { background: rgba(0, 0, 0, 0.07); color: var(--text); border-radius: 16px; }
 .button:hover     { background: rgba(0, 0, 0, 0.05); }
-.button-primary   { background: var(--accent); color: #ffffff; border-radius: 50%; }
-.button-primary:hover { background: #388e3c; }
+.button-primary   { background: var(--accent); color: var(--on-accent, #ffffff); border-radius: 50%; }
+.button-primary:hover { background: var(--accent-hover, #388e3c); }
 
 .slider       { background: #d6d6d6; }
 .slider-fill  { background: var(--accent); }

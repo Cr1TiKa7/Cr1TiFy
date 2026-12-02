@@ -12,6 +12,7 @@ mod audio_name;
 mod eq_view;
 mod icons;
 mod lyrics_view;
+mod titlebar;
 pub mod theme;
 
 use std::{
@@ -78,6 +79,7 @@ pub fn run(client: Client, theme: Option<&str>, built_in_player: bool) -> Result
         viewport: egui::ViewportBuilder::default()
             .with_title("Cr1TiFy")
             .with_icon(window_icon())
+            .with_decorations(false)
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([760.0, 480.0]),
         ..Default::default()
@@ -133,6 +135,47 @@ fn save_theme(name: &str) {
         }
         let _ = std::fs::write(path, name);
     }
+}
+
+/// The accent color of a fresh install.
+const DEFAULT_ACCENT: Color32 = Color32::from_rgb(30, 144, 255);
+
+/// Colors offered in the settings next to the free color picker.
+const ACCENT_CHOICES: [(&str, Color32); 7] = [
+    ("Dodger blue", Color32::from_rgb(30, 144, 255)),
+    ("Green", Color32::from_rgb(30, 215, 96)),
+    ("Purple", Color32::from_rgb(155, 89, 255)),
+    ("Pink", Color32::from_rgb(255, 79, 163)),
+    ("Orange", Color32::from_rgb(255, 140, 26)),
+    ("Red", Color32::from_rgb(235, 64, 52)),
+    ("Teal", Color32::from_rgb(20, 184, 166)),
+];
+
+fn accent_file() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("cr1tify").join("gui-accent.txt"))
+}
+
+/// The saved accent: `#rrggbb`, or the word `theme` for the color of the theme itself.
+/// Without a saved choice it is dodger blue.
+fn read_saved_accent() -> Option<Color32> {
+    let Ok(text) = std::fs::read_to_string(accent_file()?) else { return Some(DEFAULT_ACCENT) };
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("theme") {
+        return None;
+    }
+    Some(theme::parse_color(text).unwrap_or(DEFAULT_ACCENT))
+}
+
+fn save_accent(accent: Option<Color32>) {
+    let Some(path) = accent_file() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let text = match accent {
+        Some(c) => format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()),
+        None => "theme".into(),
+    };
+    let _ = std::fs::write(path, text);
 }
 
 /// Uses Segoe UI where it exists (the look of the desktop client), the egui fonts otherwise.
@@ -391,6 +434,8 @@ struct GuiApp {
     theme_dirty: bool,
     /// The library tab the sidebar entry leads back to.
     library_tab: Tab,
+    /// The accent color that replaces the one of the theme. `None` keeps the theme's own.
+    accent: Option<Color32>,
     /// The day the Release Radar was last opened, for the Friday reminder.
     radar_seen: Option<u64>,
     show_settings: bool,
@@ -431,7 +476,8 @@ impl GuiApp {
             name: DEFAULT_THEME.into(),
             path: None,
         });
-        let theme = current.load();
+        let accent = if cfg!(test) { Some(DEFAULT_ACCENT) } else { read_saved_accent() };
+        let theme = current.load_with_accent(accent);
         for w in &theme.warnings {
             eprintln!("theme {}: {w}", theme.name);
         }
@@ -455,7 +501,8 @@ impl GuiApp {
             last_theme_check: Instant::now(),
             theme_dirty: true,
             library_tab: Tab::Playlists,
-            radar_seen: release_radar::load_seen(),
+            accent,
+            radar_seen: if cfg!(test) { None } else { release_radar::load_seen() },
             show_settings: false,
             show_lyrics: false,
             lyrics: HashMap::new(),
@@ -624,7 +671,7 @@ impl GuiApp {
 
     fn set_theme(&mut self, index: usize) {
         let Some(source) = self.sources.get(index).cloned() else { return };
-        let theme = source.load();
+        let theme = source.load_with_accent(self.accent);
         for w in &theme.warnings {
             eprintln!("theme {}: {w}", theme.name);
         }
@@ -712,6 +759,10 @@ impl GuiApp {
         let th = self.theme.clone();
         let player_h = th.style(&["player"], false).height.unwrap_or(96.0);
         let side_w = th.style(&["sidebar"], false).width.unwrap_or(232.0);
+        egui::Panel::top("titlebar")
+            .exact_size(titlebar::BAR_HEIGHT)
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.draw_titlebar(ui));
         egui::Panel::bottom("player")
             .exact_size(player_h)
             .frame(egui::Frame::NONE)
@@ -725,6 +776,7 @@ impl GuiApp {
             .show(ui, |ui| self.draw_content(ui));
         self.draw_settings(&ctx);
         self.draw_picker(&ctx);
+        self.handle_resize_edges(&ctx);
 
         if self.show_lyrics && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.show_lyrics = false;
@@ -1929,6 +1981,7 @@ impl GuiApp {
         }
         let mut open = true;
         let mut chosen = None;
+        let mut accent_choice: Option<Option<Color32>> = None;
         egui::Window::new("Settings")
             .open(&mut open)
             .collapsible(false)
@@ -1953,6 +2006,28 @@ impl GuiApp {
                     ui.label(rich(format!("{} warnings, see the console", self.theme.warnings.len()), 12.0, Color32::LIGHT_RED));
                 }
                 ui.add_space(8.0);
+                ui.label(rich("Accent color", 15.0, ui.visuals().strong_text_color()));
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (name, color) in ACCENT_CHOICES {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                        ui.painter().circle_filled(rect.center(), 10.0, color);
+                        if self.accent == Some(color) {
+                            ui.painter().circle_stroke(rect.center(), 12.0, Stroke::new(2.0, ui.visuals().strong_text_color()));
+                        }
+                        if resp.on_hover_text(name).clicked() {
+                            accent_choice = Some(Some(color));
+                        }
+                    }
+                    let mut rgb = self.accent.map_or([30, 144, 255], |c| [c.r(), c.g(), c.b()]);
+                    if ui.color_edit_button_srgb(&mut rgb).on_hover_text("Pick any color").changed() {
+                        accent_choice = Some(Some(Color32::from_rgb(rgb[0], rgb[1], rgb[2])));
+                    }
+                    if ui.selectable_label(self.accent.is_none(), "Theme color").clicked() {
+                        accent_choice = Some(None);
+                    }
+                });
+                ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(4.0);
                 ui.label(rich("Equalizer", 15.0, ui.visuals().strong_text_color()));
@@ -1963,6 +2038,11 @@ impl GuiApp {
         if let Some(i) = chosen {
             self.set_theme(i);
             save_theme(&self.sources[i].name);
+        }
+        if let Some(accent) = accent_choice {
+            self.accent = accent;
+            self.set_theme(self.source);
+            save_accent(accent);
         }
     }
 

@@ -30,7 +30,7 @@
 .card:hover  { background: #ececec; }
 .card-image  { border-radius: 6px; }
 .card-image.round { border-radius: 50%; }
-.card-play   { background: var(--accent); color: #ffffff; }
+.card-play   { background: var(--accent); color: var(--on-accent, #ffffff); }
 
 .row           { color: var(--text); border-radius: 6px; height: 44px; font-size: 14px; }
 .row:hover     { background: var(--hover); }
@@ -44,8 +44,8 @@
 
 .button           { background: #e4e4e4; color: var(--text); border-radius: 16px; }
 .button:hover     { background: #d6d6d6; }
-.button-primary   { background: var(--accent); color: #ffffff; border-radius: 50%; }
-.button-primary:hover { background: #118a3f; }
+.button-primary   { background: var(--accent); color: var(--on-accent, #ffffff); border-radius: 50%; }
+.button-primary:hover { background: var(--accent-hover, #118a3f); }
 
 .slider       { background: #d0d0d0; }
 .slider-fill  { background: #404040; }
