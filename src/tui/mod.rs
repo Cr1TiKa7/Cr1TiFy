@@ -230,6 +230,14 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
             return Ok(Some(Msg::Notice("Removed from Liked Songs".into())));
         }
         Action::LoadQueue => return Ok(Some(Msg::Queue(client.queue().await?))),
+        Action::CheckLiked(uri) => {
+            let liked = client.in_library(std::slice::from_ref(&uri)).await?.first().copied().unwrap_or(false);
+            return Ok(Some(Msg::LikedState { uri, liked }));
+        }
+        Action::LoadMe => {
+            let me = client.me().await?;
+            return Ok(Some(Msg::Me(me.display_name.unwrap_or(me.id))));
+        }
         Action::Search(query) => {
             let res = client.search(&query, &[SearchType::Track], 10).await?;
             let tracks = res.tracks.map(|p| p.items).unwrap_or_default();

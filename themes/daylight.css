@@ -1,0 +1,58 @@
+/* Cr1TiFy theme: daylight. A light theme with a green accent. */
+
+:root {
+  --accent: #159947;
+  --text: #191414;
+  --muted: #6a6a6a;
+  --hover: rgba(0, 0, 0, 0.06);
+  --selected: rgba(21, 153, 71, 0.16);
+}
+
+.body        { background: #ffffff; color: var(--text); font-size: 14px; }
+.accent      { color: var(--accent); }
+.muted       { color: var(--muted); }
+
+.sidebar     { background: #f3f3f3; color: var(--muted); width: 232px; }
+.sidebar-item        { color: #404040; font-size: 15px; }
+.sidebar-item:hover  { color: var(--text); background: var(--hover); }
+.sidebar-item.active { color: var(--accent); border-color: var(--accent); }
+.sidebar-heading     { color: #8a8a8a; font-size: 11px; }
+.sidebar-caption     { color: #8a8a8a; font-size: 10px; }
+
+.content     { background: linear-gradient(to bottom, #dff5e8, #ffffff); padding: 28px; }
+.tab         { color: var(--muted); font-size: 16px; }
+.tab:hover   { color: var(--text); }
+.tab.active  { color: var(--text); border-color: var(--accent); }
+.title       { color: var(--text); font-size: 30px; }
+.subtitle    { color: var(--muted); font-size: 15px; }
+
+.card        { background: #f6f6f6; color: var(--text); width: 172px; border-radius: 8px; padding: 14px; font-size: 14px; }
+.card:hover  { background: #ececec; }
+.card-image  { border-radius: 6px; }
+.card-image.round { border-radius: 50%; }
+.card-play   { background: var(--accent); color: #ffffff; }
+
+.row           { color: var(--text); border-radius: 6px; height: 44px; font-size: 14px; }
+.row:hover     { background: var(--hover); }
+.row.selected  { background: var(--selected); }
+.row.playing   { color: var(--accent); }
+
+.player      { background: #f3f3f3; color: var(--text); height: 96px; }
+.icon        { color: #404040; }
+.icon:hover  { color: #000000; }
+.icon.active { color: var(--accent); }
+
+.button           { background: #e4e4e4; color: var(--text); border-radius: 16px; }
+.button:hover     { background: #d6d6d6; }
+.button-primary   { background: var(--accent); color: #ffffff; border-radius: 50%; }
+.button-primary:hover { background: #118a3f; }
+
+.slider       { background: #d0d0d0; }
+.slider-fill  { background: #404040; }
+.slider-fill:hover { background: var(--accent); }
+.slider-knob  { background: #191414; }
+
+.input       { background: #ececec; color: var(--text); border-radius: 22px; }
+.popup       { background: #ffffff; color: var(--text); border-radius: 8px; }
+.status      { color: var(--accent); }
+.status.error { color: #c62828; }

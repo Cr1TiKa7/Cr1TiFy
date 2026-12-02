@@ -51,6 +51,9 @@ pub struct Artist {
     pub uri: String,
     #[serde(default)]
     pub genres: Vec<String>,
+    /// Only present on full artist objects, for example the followed artists.
+    #[serde(default)]
+    pub images: Vec<Image>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -144,6 +147,8 @@ pub struct Playlist {
     /// Spotify renamed this field from `tracks` to `items`, accept both.
     #[serde(default, alias = "items")]
     pub tracks: Option<PlaylistTracksRef>,
+    #[serde(default)]
+    pub images: Vec<Image>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

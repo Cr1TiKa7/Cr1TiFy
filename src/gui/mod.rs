@@ -1,0 +1,1853 @@
+//! A native window for the client, built with egui and styled with CSS themes.
+//!
+//! The look follows the Spotify desktop client: a sidebar on the left, tabs and a grid of
+//! cover cards in the middle, and a player bar at the bottom. Colors, sizes and radii come
+//! from a CSS theme (see [`theme`]), so the whole look can be changed without touching code.
+//!
+//! The state is shared with the terminal UI: [`App`] holds the lists and the playback state,
+//! the same [`Action`]s are executed against the API in background tasks, and the answers
+//! come back as [`Msg`]. This module draws that state and turns clicks into calls on [`App`].
+
+mod icons;
+pub mod theme;
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
+
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Painter, Rect, RichText, Sense, Shape, Stroke,
+    UiBuilder, pos2, vec2,
+};
+use tokio::sync::mpsc;
+
+use crate::{
+    client::Client,
+    error::{Error, Result},
+    models::{PlayTarget, format_duration, pick_image},
+    tui::{
+        self,
+        app::{Action, App, Msg, Tab},
+    },
+};
+use icons::Icon;
+use theme::{DEFAULT_THEME, Fill, ROUND, Theme, ThemeSource};
+
+/// Playback is re-read from Spotify this often.
+const POLL_EVERY: Duration = Duration::from_secs(3);
+/// The window repaints at least this often, so answers from the network show up.
+const REPAINT_EVERY: Duration = Duration::from_millis(200);
+/// A theme file is looked at this often to reload it after an edit.
+const THEME_CHECK_EVERY: Duration = Duration::from_secs(1);
+/// Card images are fetched in the smallest size that is at least this wide.
+const THUMB_MIN_WIDTH: u32 = 160;
+/// At most this many card images are downloaded at the same time.
+const MAX_THUMBS_IN_FLIGHT: usize = 6;
+/// A gradient on the content area fades out over this height, the rest is the end color.
+const CONTENT_FADE: f32 = 460.0;
+const TRACK_ROW_GAP: f32 = 2.0;
+const CARD_GAP: f32 = 12.0;
+
+// ---------------------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------------------
+
+/// Opens the window and blocks until it is closed. Needs a running tokio runtime
+/// entered on this thread, because the API calls are spawned on it. `theme` is the name
+/// of a theme or the path of a `.css` file; without it the last choice is used.
+pub fn run(client: Client, theme: Option<&str>) -> Result<()> {
+    let mut sources = theme::available(theme::user_dir().as_deref());
+    let wanted = theme.map(str::to_owned).or_else(read_saved_theme);
+    let index = wanted
+        .as_deref()
+        .and_then(|w| pick_source(&mut sources, w))
+        .or_else(|| sources.iter().position(|s| s.name == DEFAULT_THEME))
+        .unwrap_or(0);
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Cr1TiFy")
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([760.0, 480.0]),
+        ..Default::default()
+    };
+    let client = Arc::new(client);
+    eframe::run_native(
+        "Cr1TiFy",
+        options,
+        Box::new(move |cc| {
+            install_fonts(&cc.egui_ctx);
+            Ok(Box::new(GuiApp::new(client, sources, index)))
+        }),
+    )
+    .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
+}
+
+/// Finds the theme `wanted` by name, or loads it as a file. Returns its index.
+fn pick_source(sources: &mut Vec<ThemeSource>, wanted: &str) -> Option<usize> {
+    if let Some(i) = sources.iter().position(|s| s.name == wanted) {
+        return Some(i);
+    }
+    let path = PathBuf::from(wanted);
+    if !path.is_file() {
+        eprintln!("theme `{wanted}` not found, using the default");
+        return None;
+    }
+    let name = path.file_stem()?.to_str()?.to_owned();
+    sources.push(ThemeSource { name, path: Some(path) });
+    Some(sources.len() - 1)
+}
+
+fn theme_file() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("cr1tify").join("gui-theme.txt"))
+}
+
+fn read_saved_theme() -> Option<String> {
+    let text = std::fs::read_to_string(theme_file()?).ok()?;
+    let name = text.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+fn save_theme(name: &str) {
+    if let Some(path) = theme_file() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, name);
+    }
+}
+
+/// Uses Segoe UI where it exists (the look of the desktop client), the egui fonts otherwise.
+fn install_fonts(ctx: &egui::Context) {
+    let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") else {
+        return;
+    };
+    let mut fonts = egui::FontDefinitions::default();
+    fonts
+        .font_data
+        .insert("segoe".to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        family.insert(0, "segoe".to_owned());
+    }
+    ctx.set_fonts(fonts);
+}
+
+// ---------------------------------------------------------------------------------------
+// What is shown: pure functions of the app state
+// ---------------------------------------------------------------------------------------
+
+/// The three places in the sidebar. Each has its own tabs at the top of the content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Home,
+    Search,
+    Library,
+}
+
+pub fn section(tab: Tab) -> Section {
+    match tab {
+        Tab::Playing | Tab::Queue => Section::Home,
+        Tab::Search => Section::Search,
+        Tab::Playlists | Tab::Albums | Tab::Liked | Tab::Artists => Section::Library,
+    }
+}
+
+/// The tabs shown above the content of a section, with their labels.
+pub fn section_tabs(section: Section) -> &'static [(Tab, &'static str)] {
+    match section {
+        Section::Home => &[(Tab::Playing, "Now playing"), (Tab::Queue, "Queue")],
+        Section::Search => &[],
+        Section::Library => &[
+            (Tab::Playlists, "Playlists"),
+            (Tab::Albums, "Albums"),
+            (Tab::Liked, "Liked Songs"),
+            (Tab::Artists, "Artists"),
+        ],
+    }
+}
+
+/// One line of a track list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub title: String,
+    /// The artists.
+    pub detail: String,
+    /// The duration.
+    pub extra: String,
+    pub uri: String,
+}
+
+fn track_row(t: &crate::models::Track) -> Row {
+    Row {
+        title: t.name.clone(),
+        detail: t.artist_names(),
+        extra: format_duration(t.duration_ms),
+        uri: t.uri.clone(),
+    }
+}
+
+/// The track rows of the current tab, or of the opened playlist or album. Empty on tabs that
+/// show cards (see [`cards`]).
+pub fn rows(app: &App) -> Vec<Row> {
+    if let Some(v) = app.detail_view() {
+        return v.tracks.iter().map(track_row).collect();
+    }
+    match app.tab {
+        Tab::Liked => app.liked.iter().map(track_row).collect(),
+        Tab::Queue => app
+            .queue
+            .as_ref()
+            .map(|q| q.queue.iter().map(track_row).collect())
+            .unwrap_or_default(),
+        Tab::Search => app.search_results.iter().map(track_row).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// One cover card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub title: String,
+    pub subtitle: String,
+    pub uri: String,
+    pub image: Option<String>,
+}
+
+fn image_url(images: &[crate::models::Image]) -> Option<String> {
+    pick_image(images, THUMB_MIN_WIDTH).map(|i| i.url.clone())
+}
+
+pub fn playlist_cards(app: &App) -> Vec<Card> {
+    app.playlists
+        .iter()
+        .map(|p| Card {
+            title: p.name.clone(),
+            subtitle: match p.owner.as_ref().and_then(|o| o.display_name.as_deref()) {
+                Some(owner) => format!("By {owner}"),
+                None => "Playlist".into(),
+            },
+            uri: p.uri.clone(),
+            image: image_url(&p.images),
+        })
+        .collect()
+}
+
+/// The cards of the current tab (playlists, albums or artists). Empty elsewhere.
+pub fn cards(app: &App) -> Vec<Card> {
+    if app.detail_view().is_some() {
+        return Vec::new();
+    }
+    match app.tab {
+        Tab::Playlists => playlist_cards(app),
+        Tab::Albums => app
+            .albums
+            .iter()
+            .map(|a| {
+                let year = a.release_date.as_deref().and_then(|d| d.get(..4)).unwrap_or("");
+                let artists = a.artists.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ");
+                Card {
+                    title: a.name.clone(),
+                    subtitle: [year, artists.as_str()]
+                        .iter()
+                        .filter(|s| !s.is_empty())
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(" \u{b7} "),
+                    uri: a.uri.clone(),
+                    image: image_url(&a.images),
+                }
+            })
+            .collect(),
+        Tab::Artists => app
+            .artists
+            .iter()
+            .map(|a| Card {
+                title: a.name.clone(),
+                subtitle: "Artist".into(),
+                uri: a.uri.clone(),
+                image: image_url(&a.images),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Copies a decoded cover into an image egui can upload as a texture.
+pub fn color_image(img: &image::RgbImage) -> egui::ColorImage {
+    egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw())
+}
+
+// ---------------------------------------------------------------------------------------
+// Painting helpers
+// ---------------------------------------------------------------------------------------
+
+/// A corner radius from a theme value. Values bigger than the element give a full round.
+fn corner(radius: f32, rect: Rect) -> CornerRadius {
+    let max = (rect.width().min(rect.height()) / 2.0).max(0.0);
+    CornerRadius::same(radius.min(max).clamp(0.0, 255.0).round() as u8)
+}
+
+/// Fills `rect`. A gradient with `fade` set runs over that height and continues in its end color.
+fn paint_fill(painter: &Painter, rect: Rect, radius: f32, fill: Fill, fade: Option<f32>) {
+    match fill {
+        Fill::Solid(c) => {
+            if c.a() > 0 {
+                painter.rect_filled(rect, corner(radius, rect), c);
+            }
+        }
+        Fill::Gradient(top, bottom) => {
+            let fade_h = fade.map_or(rect.height(), |f| f.min(rect.height()));
+            let upper = Rect::from_min_size(rect.min, vec2(rect.width(), fade_h));
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(upper.left_top(), top);
+            mesh.colored_vertex(upper.right_top(), top);
+            mesh.colored_vertex(upper.right_bottom(), bottom);
+            mesh.colored_vertex(upper.left_bottom(), bottom);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            painter.add(Shape::mesh(mesh));
+            if fade_h < rect.height() {
+                let rest = Rect::from_min_max(pos2(rect.left(), rect.top() + fade_h), rect.max);
+                painter.rect_filled(rest, 0.0, bottom);
+            }
+        }
+    }
+}
+
+/// `top` laid over `base`, for translucent theme colors used where egui needs a solid one.
+fn over(base: Color32, top: Color32) -> Color32 {
+    let a = top.a() as f32 / 255.0;
+    let mix = |b: u8, t: u8| (b as f32 * (1.0 - a) + t as f32 * a).round() as u8;
+    // `Color32` stores premultiplied values, so un-multiply the top color first.
+    let [tr, tg, tb, _] = top.to_srgba_unmultiplied();
+    Color32::from_rgb(mix(base.r(), tr), mix(base.g(), tg), mix(base.b(), tb))
+}
+
+fn luminance(c: Color32) -> f32 {
+    0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32
+}
+
+fn rich(text: impl Into<String>, size: f32, color: Color32) -> RichText {
+    RichText::new(text).size(size).color(color)
+}
+
+// ---------------------------------------------------------------------------------------
+// The window
+// ---------------------------------------------------------------------------------------
+
+enum Thumb {
+    Loading,
+    Failed,
+    Ready(egui::TextureHandle),
+}
+
+/// What happened to a card.
+enum CardEvent {
+    Open,
+    Play,
+}
+
+struct GuiApp {
+    app: App,
+    client: Arc<Client>,
+    tx: mpsc::UnboundedSender<Msg>,
+    rx: mpsc::UnboundedReceiver<Msg>,
+    last_poll: Instant,
+    /// The cover of the playing track as a texture, with the URL it was made from.
+    texture: Option<(String, egui::TextureHandle)>,
+    /// Card images by URL.
+    thumbs: HashMap<String, Thumb>,
+    thumbs_in_flight: usize,
+    sources: Vec<ThemeSource>,
+    source: usize,
+    theme: Arc<Theme>,
+    theme_modified: Option<SystemTime>,
+    last_theme_check: Instant,
+    /// The theme changed and the egui visuals still have to follow.
+    theme_dirty: bool,
+    /// The library tab the sidebar entry leads back to.
+    library_tab: Tab,
+    show_settings: bool,
+}
+
+impl GuiApp {
+    fn new(client: Arc<Client>, sources: Vec<ThemeSource>, source: usize) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let source = source.min(sources.len().saturating_sub(1));
+        let current = sources.get(source).cloned().unwrap_or(ThemeSource {
+            name: DEFAULT_THEME.into(),
+            path: None,
+        });
+        let theme = current.load();
+        for w in &theme.warnings {
+            eprintln!("theme {}: {w}", theme.name);
+        }
+        let mut this = Self {
+            app: App::new(),
+            client,
+            tx,
+            rx,
+            last_poll: Instant::now(),
+            texture: None,
+            thumbs: HashMap::new(),
+            thumbs_in_flight: 0,
+            theme_modified: current.modified(),
+            sources,
+            source,
+            theme: Arc::new(theme),
+            last_theme_check: Instant::now(),
+            theme_dirty: true,
+            library_tab: Tab::Playlists,
+            show_settings: false,
+        };
+        tui::spawn_playback_poll(this.client.clone(), this.tx.clone(), Duration::ZERO);
+        this.run(vec![Action::LoadMe, Action::LoadPlaylists]);
+        this
+    }
+
+    fn run(&mut self, actions: Vec<Action>) {
+        for action in actions {
+            tui::dispatch(self.client.clone(), self.tx.clone(), action);
+        }
+    }
+
+    /// Takes in the answers that arrived and polls the playback now and then.
+    fn pump(&mut self, ctx: &egui::Context) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Thumb { url, image } => {
+                    self.thumbs_in_flight = self.thumbs_in_flight.saturating_sub(1);
+                    let thumb = match image {
+                        Some(img) => Thumb::Ready(ctx.load_texture(
+                            format!("thumb {url}"),
+                            color_image(&img),
+                            egui::TextureOptions::LINEAR,
+                        )),
+                        None => Thumb::Failed,
+                    };
+                    self.thumbs.insert(url, thumb);
+                }
+                other => {
+                    self.app.apply(other);
+                    if let Some(url) = self.app.take_cover_request() {
+                        tui::spawn_cover_load(self.client.clone(), self.tx.clone(), url);
+                    }
+                    if let Some(check) = self.app.take_like_check() {
+                        self.run(vec![check]);
+                    }
+                }
+            }
+        }
+        if self.last_poll.elapsed() >= POLL_EVERY {
+            self.last_poll = Instant::now();
+            tui::spawn_playback_poll(self.client.clone(), self.tx.clone(), Duration::ZERO);
+        }
+    }
+
+    /// Keeps the texture in step with the cover in the app state.
+    fn sync_texture(&mut self, ctx: &egui::Context) {
+        match (&self.app.cover, &self.texture) {
+            (Some(c), Some((url, _))) if c.url == *url => {}
+            (Some(c), _) => {
+                let tex = ctx.load_texture("cover", color_image(&c.image), egui::TextureOptions::LINEAR);
+                self.texture = Some((c.url.clone(), tex));
+            }
+            (None, _) => self.texture = None,
+        }
+    }
+
+    /// The texture for a card image. Starts the download the first time it is asked for.
+    fn thumb(&mut self, url: &str) -> Option<egui::TextureHandle> {
+        match self.thumbs.get(url) {
+            Some(Thumb::Ready(t)) => return Some(t.clone()),
+            Some(_) => return None,
+            None => {}
+        }
+        if self.thumbs_in_flight < MAX_THUMBS_IN_FLIGHT {
+            self.thumbs.insert(url.to_owned(), Thumb::Loading);
+            self.thumbs_in_flight += 1;
+            spawn_thumb_load(self.client.clone(), self.tx.clone(), url.to_owned());
+        }
+        None
+    }
+
+    // ---- themes ----
+
+    fn set_theme(&mut self, index: usize) {
+        let Some(source) = self.sources.get(index).cloned() else { return };
+        let theme = source.load();
+        for w in &theme.warnings {
+            eprintln!("theme {}: {w}", theme.name);
+        }
+        self.source = index;
+        self.theme_modified = source.modified();
+        self.theme = Arc::new(theme);
+        self.theme_dirty = true;
+    }
+
+    /// Reloads the theme file when it was saved, so a theme can be edited while the window runs.
+    fn check_theme_reload(&mut self) {
+        if self.last_theme_check.elapsed() < THEME_CHECK_EVERY {
+            return;
+        }
+        self.last_theme_check = Instant::now();
+        let Some(source) = self.sources.get(self.source) else { return };
+        let modified = source.modified();
+        if modified.is_some() && modified != self.theme_modified {
+            self.set_theme(self.source);
+        }
+    }
+
+    /// Makes the stock egui widgets (text box, menus, windows) match the theme.
+    fn apply_theme(&self, ctx: &egui::Context) {
+        let th = &self.theme;
+        let body = th.style(&["body"], false);
+        let bg = body.background.map_or(Color32::from_rgb(24, 24, 24), Fill::color);
+        let text = body.color.unwrap_or(Color32::WHITE);
+        let mut v = if luminance(bg) < 140.0 { egui::Visuals::dark() } else { egui::Visuals::light() };
+        v.panel_fill = bg;
+        v.window_fill = over(bg, th.style(&["popup"], false).background.map_or(bg, Fill::color));
+        v.extreme_bg_color = over(bg, th.style(&["input"], false).background.map_or(bg, Fill::color));
+        v.override_text_color = Some(text);
+        let accent = th.color(&["accent"], Color32::from_rgb(30, 215, 96));
+        v.selection.bg_fill = accent;
+        v.selection.stroke = Stroke::new(1.0, text);
+        v.window_corner_radius = CornerRadius::same(th.style(&["popup"], false).radius.unwrap_or(8.0).min(24.0) as u8);
+        v.menu_corner_radius = v.window_corner_radius;
+        let button = th.style(&["button"], false);
+        let hovered = th.style(&["button"], true);
+        let btn_bg = over(bg, button.background.map_or(bg, Fill::color));
+        let btn_hover = over(bg, hovered.background.map_or(btn_bg, Fill::color));
+        let radius = CornerRadius::same(button.radius.unwrap_or(6.0).min(24.0) as u8);
+        for (w, fill) in [
+            (&mut v.widgets.inactive, btn_bg),
+            (&mut v.widgets.hovered, btn_hover),
+            (&mut v.widgets.active, btn_hover),
+        ] {
+            w.bg_fill = fill;
+            w.weak_bg_fill = fill;
+            w.bg_stroke = Stroke::NONE;
+            w.corner_radius = radius;
+            w.fg_stroke = Stroke::new(1.0, button.color.unwrap_or(text));
+        }
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, over(bg, Color32::from_rgba_unmultiplied(255, 255, 255, 24)));
+        ctx.set_visuals(v);
+        let size = body.font_size.unwrap_or(14.0);
+        ctx.global_style_mut(|s| {
+            for (style, font) in [
+                (egui::TextStyle::Body, size),
+                (egui::TextStyle::Button, size),
+                (egui::TextStyle::Small, size - 2.0),
+                (egui::TextStyle::Heading, size + 8.0),
+            ] {
+                s.text_styles.insert(style, FontId::proportional(font));
+            }
+            s.spacing.item_spacing = vec2(8.0, 6.0);
+        });
+    }
+
+    // ---- frame ----
+
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.pump(&ctx);
+        self.sync_texture(&ctx);
+        self.check_theme_reload();
+        if self.theme_dirty {
+            self.apply_theme(&ctx);
+            self.theme_dirty = false;
+        }
+
+        let th = self.theme.clone();
+        let player_h = th.style(&["player"], false).height.unwrap_or(96.0);
+        let side_w = th.style(&["sidebar"], false).width.unwrap_or(232.0);
+        egui::Panel::bottom("player")
+            .exact_size(player_h)
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.draw_player(ui));
+        egui::Panel::left("sidebar")
+            .exact_size(side_w)
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.draw_sidebar(ui));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.draw_content(ui));
+        self.draw_settings(&ctx);
+        self.draw_picker(&ctx);
+
+        if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+            let actions = self.app.toggle_play();
+            self.run(actions);
+        }
+        ctx.request_repaint_after(REPAINT_EVERY);
+    }
+
+    // ---- sidebar ----
+
+    /// One entry of the sidebar: an icon and a label, with a bar on the left when active.
+    fn sidebar_item(&self, ui: &mut egui::Ui, icon: Icon, label: &str, active: bool) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+        let classes: &[&str] = if active { &["sidebar-item", "active"] } else { &["sidebar-item"] };
+        let st = self.theme.style(classes, resp.hovered());
+        let color = st.color.unwrap_or(Color32::GRAY);
+        let painter = ui.painter();
+        if let Some(bg) = st.background {
+            paint_fill(painter, rect, st.radius.unwrap_or(0.0), bg, None);
+        }
+        if active && let Some(bar) = st.border_color {
+            painter.rect_filled(Rect::from_min_size(rect.min, vec2(4.0, rect.height())), 0.0, bar);
+        }
+        icons::paint(
+            painter,
+            Rect::from_center_size(pos2(rect.left() + 34.0, rect.center().y), vec2(24.0, 24.0)),
+            icon,
+            color,
+            active,
+        );
+        painter.text(
+            pos2(rect.left() + 62.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(st.font_size.unwrap_or(15.0)),
+            color,
+        );
+        resp
+    }
+
+    fn draw_sidebar(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme.clone();
+        let st = th.style(&["sidebar"], false);
+        let rect = ui.max_rect();
+        if let Some(bg) = st.background {
+            paint_fill(ui.painter(), rect, 0.0, bg, None);
+        }
+        let muted = st.color.unwrap_or(Color32::GRAY);
+        let mut actions = Vec::new();
+
+        let top = Rect::from_min_max(rect.min + vec2(0.0, 18.0), pos2(rect.right(), rect.bottom() - 112.0));
+        ui.scope_builder(UiBuilder::new().max_rect(top), |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            // Back arrow.
+            let (back, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+            let color = th.style(&["icon"], resp.hovered()).color.unwrap_or(muted);
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(pos2(back.left() + 34.0, back.center().y), vec2(26.0, 26.0)),
+                Icon::Back,
+                color,
+                false,
+            );
+            if resp.clicked() {
+                self.app.go_back();
+            }
+            ui.add_space(6.0);
+
+            let current = section(self.app.tab);
+            if self.sidebar_item(ui, Icon::Home, "Home", current == Section::Home).clicked() {
+                actions.extend(self.app.switch_tab(Tab::Playing));
+            }
+            if self.sidebar_item(ui, Icon::Search, "Search", current == Section::Search).clicked() {
+                actions.extend(self.app.switch_tab(Tab::Search));
+            }
+            if self.sidebar_item(ui, Icon::Library, "Your Library", current == Section::Library).clicked() {
+                actions.extend(self.app.switch_tab(self.library_tab));
+            }
+
+            ui.add_space(18.0);
+            let heading = th.style(&["sidebar-heading"], false);
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.label(rich("PLAYLISTS", heading.font_size.unwrap_or(11.0), heading.color.unwrap_or(muted)));
+            });
+            ui.add_space(4.0);
+            let names: Vec<String> = self.app.playlists.iter().map(|p| p.name.clone()).collect();
+            egui::ScrollArea::vertical()
+                .id_salt("sidebar playlists")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (i, name) in names.iter().enumerate() {
+                        if self.sidebar_playlist(ui, name).clicked() {
+                            actions.extend(self.open_playlist(i));
+                        }
+                    }
+                });
+        });
+
+        let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 108.0), rect.max);
+        ui.scope_builder(UiBuilder::new().max_rect(bottom), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if self.sidebar_item(ui, Icon::Settings, "Settings", self.show_settings).clicked() {
+                self.show_settings = !self.show_settings;
+            }
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(pos2(row.left() + 34.0, row.center().y), vec2(26.0, 26.0)),
+                Icon::User,
+                muted,
+                false,
+            );
+            let name = self.app.user_name.clone().unwrap_or_else(|| "Not signed in".into());
+            ui.painter().text(
+                pos2(row.left() + 62.0, row.center().y),
+                Align2::LEFT_CENTER,
+                name,
+                FontId::proportional(15.0),
+                th.color(&["body"], Color32::WHITE),
+            );
+        });
+        self.run(actions);
+    }
+
+    fn sidebar_playlist(&self, ui: &mut egui::Ui, name: &str) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+        let st = self.theme.style(&["sidebar-item"], resp.hovered());
+        let cap = self.theme.style(&["sidebar-caption"], false);
+        if let Some(bg) = st.background {
+            paint_fill(ui.painter(), rect, 0.0, bg, None);
+        }
+        let color = st.color.unwrap_or(Color32::GRAY);
+        let painter = ui.painter().with_clip_rect(rect.shrink2(vec2(8.0, 0.0)));
+        painter.text(
+            pos2(rect.left() + 24.0, rect.top() + 15.0),
+            Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(14.0),
+            color,
+        );
+        painter.text(
+            pos2(rect.left() + 24.0, rect.top() + 33.0),
+            Align2::LEFT_CENTER,
+            "PLAYLIST",
+            FontId::proportional(cap.font_size.unwrap_or(10.0)),
+            cap.color.unwrap_or(color),
+        );
+        resp
+    }
+
+    /// Switches to the playlists and opens the playlist at `idx` of the loaded ones.
+    fn open_playlist(&mut self, idx: usize) -> Vec<Action> {
+        self.library_tab = Tab::Playlists;
+        let mut actions = self.app.switch_tab(Tab::Playlists);
+        actions.extend(self.app.select(idx));
+        actions.extend(self.app.activate());
+        actions
+    }
+
+    // ---- content ----
+
+    fn draw_content(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme.clone();
+        let st = th.style(&["content"], false);
+        let rect = ui.max_rect();
+        if let Some(bg) = st.background {
+            paint_fill(ui.painter(), rect, 0.0, bg, Some(CONTENT_FADE));
+        }
+        let inner = rect.shrink2(vec2(st.padding.unwrap_or(28.0), st.padding.unwrap_or(28.0)));
+        ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            self.draw_tab_strip(ui);
+            match self.app.tab {
+                Tab::Playing => self.draw_home(ui),
+                Tab::Search => self.draw_search(ui),
+                Tab::Queue => {
+                    self.draw_heading(ui, "Queue", "Up next");
+                    self.draw_tracks(ui);
+                }
+                Tab::Liked if self.app.detail_view().is_none() => {
+                    let total = self.app.liked_total;
+                    self.draw_heading(ui, "Liked Songs", &format!("{total} songs"));
+                    self.draw_tracks(ui);
+                }
+                _ if self.app.detail_view().is_some() => {
+                    self.draw_detail_header(ui);
+                    self.draw_tracks(ui);
+                }
+                _ => self.draw_cards(ui),
+            }
+        });
+        // Status line at the bottom of the content.
+        if let Some(status) = &self.app.status {
+            let classes: &[&str] = if status.error { &["status", "error"] } else { &["status"] };
+            let color = th.style(classes, false).color.unwrap_or(Color32::LIGHT_GRAY);
+            ui.painter().text(
+                pos2(inner.left(), rect.bottom() - 12.0),
+                Align2::LEFT_BOTTOM,
+                &status.text,
+                FontId::proportional(13.0),
+                color,
+            );
+        }
+    }
+
+    fn draw_tab_strip(&mut self, ui: &mut egui::Ui) {
+        let tabs = section_tabs(section(self.app.tab));
+        if tabs.is_empty() {
+            return;
+        }
+        let th = self.theme.clone();
+        let mut clicked = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 28.0;
+            for (tab, label) in tabs {
+                let active = self.app.tab == *tab;
+                let base: &[&str] = if active { &["tab", "active"] } else { &["tab"] };
+                let size = th.style(&["tab"], false).font_size.unwrap_or(16.0);
+                let galley = ui.painter().layout_no_wrap(
+                    (*label).to_owned(),
+                    FontId::proportional(size),
+                    Color32::WHITE,
+                );
+                let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, 32.0), Sense::click());
+                let st = th.style(base, resp.hovered());
+                let color = st.color.unwrap_or(Color32::GRAY);
+                let painter = ui.painter();
+                painter.text(rect.center_top() + vec2(0.0, 4.0), Align2::CENTER_TOP, label, FontId::proportional(size), color);
+                if active && let Some(line) = st.border_color {
+                    painter.rect_filled(
+                        Rect::from_min_size(pos2(rect.left(), rect.bottom() - 2.0), vec2(rect.width(), 2.0)),
+                        1.0,
+                        line,
+                    );
+                }
+                if resp.clicked() {
+                    clicked = Some(*tab);
+                }
+            }
+        });
+        ui.add_space(18.0);
+        if let Some(tab) = clicked {
+            if matches!(section(tab), Section::Library) {
+                self.library_tab = tab;
+            }
+            let actions = self.app.switch_tab(tab);
+            self.run(actions);
+        }
+    }
+
+    fn draw_heading(&self, ui: &mut egui::Ui, title: &str, subtitle: &str) {
+        let title_st = self.theme.style(&["title"], false);
+        let sub_st = self.theme.style(&["subtitle"], false);
+        ui.label(rich(title, title_st.font_size.unwrap_or(30.0), title_st.color.unwrap_or(Color32::WHITE)));
+        if !subtitle.is_empty() {
+            ui.label(rich(subtitle, sub_st.font_size.unwrap_or(15.0), sub_st.color.unwrap_or(Color32::GRAY)));
+        }
+        ui.add_space(14.0);
+    }
+
+    /// The page behind the Home entry: what plays now and the user's playlists.
+    fn draw_home(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme.clone();
+        let title_st = th.style(&["title"], false);
+        let sub_st = th.style(&["subtitle"], false);
+        let text = th.color(&["body"], Color32::WHITE);
+        let muted = th.color(&["muted"], Color32::GRAY);
+        let mut actions = Vec::new();
+
+        match self.app.current_track().cloned() {
+            None => {
+                self.draw_heading(ui, "Nothing is playing", "Start a track on any device, or pick something from your library.");
+            }
+            Some(track) => {
+                ui.horizontal_top(|ui| {
+                    let size = 220.0;
+                    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+                    match &self.texture {
+                        Some((_, tex)) => {
+                            egui::Image::new(tex)
+                                .corner_radius(corner(6.0, rect))
+                                .fit_to_exact_size(rect.size())
+                                .paint_at(ui, rect);
+                        }
+                        None => {
+                    ui.painter().rect_filled(rect, 6.0, Color32::from_white_alpha(14));
+                }
+                    }
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.label(rich("NOW PLAYING", 11.0, muted));
+                        ui.label(rich(&track.name, title_st.font_size.unwrap_or(30.0), title_st.color.unwrap_or(text)));
+                        ui.label(rich(track.artist_names(), sub_st.font_size.unwrap_or(15.0) + 2.0, text));
+                        if let Some(album) = &track.album {
+                            ui.label(rich(&album.name, sub_st.font_size.unwrap_or(15.0), muted));
+                        }
+                        if let Some(d) = self.app.playback.as_ref().and_then(|p| p.device.as_ref()) {
+                            ui.label(rich(format!("on {} ({})", d.name, d.kind), 13.0, muted));
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            let liked = self.app.is_current_liked();
+                            if ui.button(if liked { "Unlike" } else { "Like" }).clicked() {
+                                actions.extend(self.app.toggle_like_current());
+                            }
+                            if ui.button("Add to queue").clicked() {
+                                actions.extend(self.app.queue_current());
+                            }
+                        });
+                    });
+                });
+            }
+        }
+
+        if !self.app.playlists.is_empty() {
+            ui.add_space(22.0);
+            ui.label(rich("Your playlists", 22.0, title_st.color.unwrap_or(text)));
+            ui.add_space(8.0);
+            let items = playlist_cards(&self.app);
+            let cols = self.card_columns(ui.available_width());
+            let h = self.card_height();
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+            for (i, card) in items.iter().take(cols).enumerate() {
+                let rect = self.card_rect(row, i);
+                if let Some(ev) = self.card(ui, rect, i, card, false) {
+                    match ev {
+                        CardEvent::Open => actions.extend(self.open_playlist(i)),
+                        CardEvent::Play => actions.push(Action::Play(PlayTarget::Context(card.uri.clone()))),
+                    }
+                }
+            }
+        }
+        self.run(actions);
+    }
+
+    fn draw_search(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme.clone();
+        let mut actions = Vec::new();
+        ui.add_space(4.0);
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut self.app.search_input)
+                .hint_text("What do you want to listen to?")
+                .font(FontId::proportional(16.0))
+                .margin(vec2(18.0, 11.0))
+                .desired_width(520.0_f32.min(ui.available_width())),
+        );
+        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            actions.extend(self.app.submit_search());
+        }
+        ui.add_space(16.0);
+        if self.app.search_results.is_empty() {
+            ui.label(rich("Search for tracks, then double-click one to play it.", 14.0, th.color(&["muted"], Color32::GRAY)));
+        } else {
+            self.draw_tracks(ui);
+        }
+        self.run(actions);
+    }
+
+    /// The header of an opened playlist or album.
+    fn draw_detail_header(&mut self, ui: &mut egui::Ui) {
+        let Some(view) = self.app.detail_view().cloned() else { return };
+        let th = self.theme.clone();
+        let title_st = th.style(&["title"], false);
+        let muted = th.color(&["muted"], Color32::GRAY);
+        let kind = if view.tab == Tab::Albums { "ALBUM" } else { "PLAYLIST" };
+        let image = match view.tab {
+            Tab::Albums => self.app.albums.iter().find(|a| a.uri == view.uri).and_then(|a| image_url(&a.images)),
+            _ => self.app.playlists.iter().find(|p| p.uri == view.uri).and_then(|p| image_url(&p.images)),
+        };
+        let mut actions = Vec::new();
+        ui.horizontal_top(|ui| {
+            let size = 168.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+            let tex = image.as_deref().and_then(|u| self.thumb(u));
+            match tex {
+                Some(tex) => {
+                    egui::Image::new(&tex)
+                        .corner_radius(corner(6.0, rect))
+                        .fit_to_exact_size(rect.size())
+                        .paint_at(ui, rect);
+                }
+                None => {
+                    ui.painter().rect_filled(rect, 6.0, Color32::from_white_alpha(14));
+                }
+            }
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                ui.add_space(8.0);
+                ui.label(rich(kind, 11.0, muted));
+                ui.label(rich(&view.name, title_st.font_size.unwrap_or(30.0) + 6.0, title_st.color.unwrap_or(Color32::WHITE)));
+                ui.label(rich(format!("{} of {} tracks", view.tracks.len(), view.total), 14.0, muted));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if self.round_play_button(ui, 44.0).clicked() {
+                        actions.push(Action::Play(PlayTarget::Context(view.uri.clone())));
+                    }
+                    if ui.button("Back").clicked() {
+                        self.app.go_back();
+                    }
+                });
+            });
+        });
+        ui.add_space(18.0);
+        self.run(actions);
+    }
+
+    // ---- track lists ----
+
+    fn draw_tracks(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme.clone();
+        let rows = rows(&self.app);
+        if rows.is_empty() {
+            ui.label(rich("Nothing here yet", 14.0, th.color(&["muted"], Color32::GRAY)));
+            return;
+        }
+        let row_st = th.style(&["row"], false);
+        let row_h = row_st.height.unwrap_or(44.0);
+        let muted = th.color(&["muted"], Color32::GRAY);
+        let selected = self.app.selection();
+        let playing_uri = self.app.current_track().map(|t| t.uri.clone());
+        let mut actions = Vec::new();
+
+        // Column titles.
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        let hp = ui.painter();
+        hp.text(pos2(head.left() + 16.0, head.center().y), Align2::LEFT_CENTER, "#", FontId::proportional(12.0), muted);
+        hp.text(pos2(head.left() + 56.0, head.center().y), Align2::LEFT_CENTER, "TITLE", FontId::proportional(12.0), muted);
+        hp.text(pos2(head.right() - 16.0, head.center().y), Align2::RIGHT_CENTER, "TIME", FontId::proportional(12.0), muted);
+        hp.hline(head.x_range(), head.bottom(), Stroke::new(1.0, muted.gamma_multiply(0.3)));
+        ui.add_space(4.0);
+
+        ui.spacing_mut().item_spacing.y = TRACK_ROW_GAP;
+        let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
+            for i in range.clone() {
+                let row = &rows[i];
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                let is_playing = playing_uri.as_deref() == Some(row.uri.as_str());
+                let mut classes = vec!["row"];
+                if i == selected {
+                    classes.push("selected");
+                }
+                if is_playing {
+                    classes.push("playing");
+                }
+                let st = th.style(&classes, resp.hovered());
+                let color = st.color.unwrap_or(Color32::WHITE);
+                if let Some(bg) = st.background {
+                    paint_fill(ui.painter(), rect, st.radius.unwrap_or(4.0), bg, None);
+                }
+                let painter = ui.painter();
+                let mid = rect.center().y;
+                if resp.hovered() {
+                    icons::paint(painter, Rect::from_center_size(pos2(rect.left() + 26.0, mid), vec2(16.0, 16.0)), Icon::Play, color, true);
+                } else if is_playing {
+                    icons::paint(painter, Rect::from_center_size(pos2(rect.left() + 26.0, mid), vec2(16.0, 16.0)), Icon::Volume, color, true);
+                } else {
+                    painter.text(pos2(rect.left() + 26.0, mid), Align2::CENTER_CENTER, format!("{}", i + 1), FontId::proportional(13.0), muted);
+                }
+                let text_w = rect.width() - 56.0 - 80.0;
+                let title_clip = Rect::from_min_size(pos2(rect.left() + 56.0, rect.top()), vec2(text_w * 0.55, rect.height()));
+                painter.with_clip_rect(title_clip).text(
+                    pos2(rect.left() + 56.0, mid),
+                    Align2::LEFT_CENTER,
+                    &row.title,
+                    FontId::proportional(st.font_size.unwrap_or(14.0) + 1.0),
+                    color,
+                );
+                let artist_x = rect.left() + 56.0 + text_w * 0.58;
+                let artist_clip = Rect::from_min_size(pos2(artist_x, rect.top()), vec2(text_w * 0.40, rect.height()));
+                painter.with_clip_rect(artist_clip).text(
+                    pos2(artist_x, mid),
+                    Align2::LEFT_CENTER,
+                    &row.detail,
+                    FontId::proportional(st.font_size.unwrap_or(14.0)),
+                    muted,
+                );
+                painter.text(pos2(rect.right() - 16.0, mid), Align2::RIGHT_CENTER, &row.extra, FontId::proportional(13.0), muted);
+
+                if resp.double_clicked() {
+                    actions.extend(self.app.select(i));
+                    actions.extend(self.app.activate());
+                } else if resp.clicked() {
+                    actions.extend(self.app.select(i));
+                }
+                resp.context_menu(|ui| {
+                    actions.extend(self.app.select(i));
+                    if ui.button("Play").clicked() {
+                        actions.extend(self.app.activate());
+                        ui.close();
+                    }
+                    if ui.button("Add to queue").clicked() {
+                        actions.extend(self.app.queue_selected());
+                        ui.close();
+                    }
+                    if ui.button("Like").clicked() {
+                        actions.extend(self.app.like_selected());
+                        ui.close();
+                    }
+                    if ui.button("Unlike").clicked() {
+                        actions.extend(self.app.unlike_selected());
+                        ui.close();
+                    }
+                });
+            }
+            range.end
+        });
+        // Scrolling to the end of what is loaded pulls in the next page.
+        actions.extend(self.app.load_more_near(out.inner.saturating_sub(1)));
+        self.run(actions);
+    }
+
+    // ---- cards ----
+
+    fn card_width(&self) -> f32 {
+        self.theme.style(&["card"], false).width.unwrap_or(172.0)
+    }
+
+    fn card_padding(&self) -> f32 {
+        self.theme.style(&["card"], false).padding.unwrap_or(14.0)
+    }
+
+    fn card_height(&self) -> f32 {
+        // Padding, image, title (two lines), subtitle, padding.
+        self.card_padding() * 2.0 + (self.card_width() - 2.0 * self.card_padding()) + 70.0
+    }
+
+    fn card_columns(&self, available: f32) -> usize {
+        (((available + CARD_GAP) / (self.card_width() + CARD_GAP)).floor() as usize).max(1)
+    }
+
+    /// The area of the card in column `col` of a row that spans `row`.
+    fn card_rect(&self, row: Rect, col: usize) -> Rect {
+        let w = self.card_width();
+        Rect::from_min_size(row.min + vec2(col as f32 * (w + CARD_GAP), 0.0), vec2(w, self.card_height()))
+    }
+
+    /// Draws one card and reports a click. Cards of artists are round and play on click.
+    fn card(&mut self, ui: &mut egui::Ui, rect: Rect, idx: usize, card: &Card, round: bool) -> Option<CardEvent> {
+        let th = self.theme.clone();
+        let hover = ui.rect_contains_pointer(rect);
+        let resp = ui.interact(rect, ui.scope_id().with(("card", idx)), Sense::click());
+        let st = th.style(&["card"], hover);
+        let pad = self.card_padding();
+        let text_color = st.color.unwrap_or(Color32::WHITE);
+        let muted = th.color(&["muted"], Color32::GRAY);
+        if let Some(bg) = st.background {
+            paint_fill(ui.painter(), rect, st.radius.unwrap_or(6.0), bg, None);
+        }
+
+        let img_size = rect.width() - 2.0 * pad;
+        let img_rect = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(img_size, img_size));
+        let img_classes: &[&str] = if round { &["card-image", "round"] } else { &["card-image"] };
+        let radius = corner(th.style(img_classes, false).radius.unwrap_or(4.0), img_rect);
+        let tex = card.image.as_deref().and_then(|u| self.thumb(u));
+        match tex {
+            Some(tex) => {
+                egui::Image::new(&tex).corner_radius(radius).fit_to_exact_size(img_rect.size()).paint_at(ui, img_rect);
+            }
+            None => {
+                ui.painter().rect_filled(img_rect, radius, Color32::from_white_alpha(16));
+                let initial = card.title.chars().next().map(String::from).unwrap_or_default();
+                ui.painter().text(img_rect.center(), Align2::CENTER_CENTER, initial, FontId::proportional(img_size / 3.0), muted);
+            }
+        }
+
+        // Title (up to two lines) and subtitle.
+        let wrap = rect.width() - 2.0 * pad;
+        let mut job = egui::text::LayoutJob::simple(
+            card.title.clone(),
+            FontId::proportional(st.font_size.unwrap_or(14.0)),
+            text_color,
+            wrap,
+        );
+        job.wrap.max_rows = 2;
+        job.halign = Align::Center;
+        let galley = ui.painter().layout_job(job);
+        let title_pos = pos2(rect.center().x, img_rect.bottom() + 10.0);
+        let title_h = galley.size().y;
+        ui.painter().galley(title_pos, galley, text_color);
+        ui.painter()
+            .with_clip_rect(Rect::from_min_size(pos2(rect.left() + pad, title_pos.y), vec2(wrap, 200.0)))
+            .text(
+                pos2(rect.center().x, title_pos.y + title_h + 3.0),
+                Align2::CENTER_TOP,
+                &card.subtitle,
+                FontId::proportional(12.0),
+                muted,
+            );
+
+        // The green play button of playlists and albums, shown while the pointer is on the card.
+        let mut event = None;
+        if hover && !round {
+            let play = th.style(&["card-play"], false);
+            let center = pos2(img_rect.right() - 26.0, img_rect.bottom() - 26.0);
+            let play_rect = Rect::from_center_size(center, vec2(44.0, 44.0));
+            let play_resp = ui.interact(play_rect, ui.scope_id().with(("card play", idx)), Sense::click());
+            let radius = if play_resp.hovered() { 24.0 } else { 22.0 };
+            ui.painter().circle_filled(center, radius, play.background.map_or(Color32::GREEN, Fill::color));
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(center, vec2(20.0, 20.0)),
+                Icon::Play,
+                play.color.unwrap_or(Color32::BLACK),
+                true,
+            );
+            if play_resp.clicked() {
+                event = Some(CardEvent::Play);
+            }
+        }
+        if event.is_none() && resp.clicked() {
+            event = Some(if round { CardEvent::Play } else { CardEvent::Open });
+        }
+        event
+    }
+
+    /// A grid of cards for the playlists, albums or artists tab.
+    fn draw_cards(&mut self, ui: &mut egui::Ui) {
+        let items = cards(&self.app);
+        let round = self.app.tab == Tab::Artists;
+        if items.is_empty() {
+            let text = if self.app.tab == Tab::Artists { "No followed artists yet" } else { "Loading..." };
+            ui.label(rich(text, 14.0, self.theme.color(&["muted"], Color32::GRAY)));
+            return;
+        }
+        let cols = self.card_columns(ui.available_width());
+        let row_h = self.card_height();
+        let n_rows = items.len().div_ceil(cols);
+        let mut actions = Vec::new();
+        ui.spacing_mut().item_spacing.y = CARD_GAP;
+        let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, n_rows, |ui, range| {
+            for r in range.clone() {
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+                for c in 0..cols {
+                    let idx = r * cols + c;
+                    let Some(card) = items.get(idx) else { break };
+                    let rect = self.card_rect(row, c);
+                    match self.card(ui, rect, idx, card, round) {
+                        Some(CardEvent::Open) => {
+                            actions.extend(self.app.select(idx));
+                            actions.extend(self.app.activate());
+                        }
+                        Some(CardEvent::Play) => {
+                            actions.extend(self.app.select(idx));
+                            actions.push(Action::Play(PlayTarget::Context(card.uri.clone())));
+                        }
+                        None => {}
+                    }
+                }
+            }
+            range.end
+        });
+        // The last card that is on screen decides whether the next page is loaded.
+        let last = (out.inner * cols).min(items.len()).saturating_sub(1);
+        actions.extend(self.app.load_more_near(last));
+        self.run(actions);
+    }
+
+    // ---- player bar ----
+
+    /// The round play button used next to a playlist or album title.
+    fn round_play_button(&self, ui: &mut egui::Ui, size: f32) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+        let st = self.theme.style(&["card-play"], resp.hovered());
+        ui.painter().circle_filled(rect.center(), size / 2.0, st.background.map_or(Color32::GREEN, Fill::color));
+        icons::paint(ui.painter(), rect.shrink(size * 0.28), Icon::Play, st.color.unwrap_or(Color32::BLACK), true);
+        resp
+    }
+
+    fn icon_button(&self, ui: &mut egui::Ui, icon: Icon, size: f32, active: bool) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(vec2(size + 8.0, size + 8.0), Sense::click());
+        let classes: &[&str] = if active { &["icon", "active"] } else { &["icon"] };
+        let color = self.theme.style(classes, resp.hovered()).color.unwrap_or(Color32::WHITE);
+        icons::paint(ui.painter(), rect.shrink(4.0), icon, color, active);
+        resp
+    }
+
+    fn draw_player(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme.clone();
+        let st = th.style(&["player"], false);
+        let rect = ui.max_rect();
+        if let Some(bg) = st.background {
+            paint_fill(ui.painter(), rect, 0.0, bg, None);
+        }
+        let w = rect.width();
+        let pad = 18.0;
+        let part = |from: f32, to: f32| Rect::from_min_max(pos2(rect.left() + w * from, rect.top()), pos2(rect.left() + w * to, rect.bottom()));
+        let left = Rect::from_min_max(pos2(rect.left() + pad, rect.top()), pos2(rect.left() + w * 0.29, rect.bottom()));
+        let right = Rect::from_min_max(pos2(rect.left() + w * 0.71, rect.top()), pos2(rect.right() - pad, rect.bottom()));
+        ui.scope_builder(UiBuilder::new().max_rect(left), |ui| self.player_left(ui));
+        ui.scope_builder(UiBuilder::new().max_rect(part(0.30, 0.70)), |ui| self.player_center(ui));
+        ui.scope_builder(UiBuilder::new().max_rect(right), |ui| self.player_right(ui));
+    }
+
+    fn player_left(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme.clone();
+        let text = th.color(&["player"], Color32::WHITE);
+        let muted = th.color(&["muted"], Color32::GRAY);
+        let mut actions = Vec::new();
+        ui.horizontal_centered(|ui| {
+            let size = 60.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+            match &self.texture {
+                Some((_, tex)) => {
+                    egui::Image::new(tex).corner_radius(corner(4.0, rect)).fit_to_exact_size(rect.size()).paint_at(ui, rect);
+                }
+                None => {
+                    ui.painter().rect_filled(rect, 4.0, Color32::from_white_alpha(18));
+                }
+            }
+            ui.add_space(8.0);
+            let (name, artist) = match self.app.current_track() {
+                Some(t) => (t.name.clone(), t.artist_names()),
+                None => ("Nothing is playing".into(), String::new()),
+            };
+            ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - 44.0).clamp(40.0, 210.0));
+                ui.add(egui::Label::new(rich(name, 14.0, text)).truncate());
+                ui.add(egui::Label::new(rich(artist, 12.0, muted)).truncate());
+            });
+            if self.app.current_track().is_some() {
+                let liked = self.app.is_current_liked();
+                let color = if liked { th.color(&["accent"], Color32::GREEN) } else { th.color(&["icon"], Color32::WHITE) };
+                let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                icons::paint(ui.painter(), rect.shrink(5.0), Icon::Heart, if resp.hovered() && !liked { text } else { color }, liked);
+                if resp.clicked() {
+                    actions.extend(self.app.toggle_like_current());
+                }
+            }
+        });
+        self.run(actions);
+    }
+
+    fn player_center(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme.clone();
+        let mut actions = Vec::new();
+        let playing = self.app.is_playing();
+        let shuffle = self.app.playback.as_ref().and_then(|p| p.shuffle_state).unwrap_or(false);
+        let repeat_on = self.app.playback.as_ref().and_then(|p| p.repeat_state.as_deref()).is_some_and(|r| r != "off");
+
+        ui.add_space(12.0);
+        // Centered row of controls: four icons of 32, a 40 px play button, five gaps of 8.
+        let total = 4.0 * 32.0 + 40.0 + 4.0 * 8.0;
+        ui.horizontal(|ui| {
+            ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if self.icon_button(ui, Icon::Shuffle, 22.0, shuffle).clicked() {
+                actions.extend(self.app.toggle_shuffle());
+            }
+            if self.icon_button(ui, Icon::Prev, 20.0, false).clicked() {
+                actions.push(Action::Previous);
+            }
+            let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+            let bp = th.style(&["button-primary"], resp.hovered());
+            if let Some(bg) = bp.background {
+                paint_fill(ui.painter(), rect, ROUND, bg, None);
+            }
+            if let Some(border) = bp.border_color {
+                ui.painter().circle_stroke(rect.center(), 19.0, Stroke::new(1.5, border));
+            }
+            icons::paint(
+                ui.painter(),
+                rect.shrink(11.0),
+                if playing { Icon::Pause } else { Icon::Play },
+                bp.color.unwrap_or(Color32::WHITE),
+                true,
+            );
+            if resp.clicked() {
+                actions.extend(self.app.toggle_play());
+            }
+            if self.icon_button(ui, Icon::Next, 20.0, false).clicked() {
+                actions.push(Action::Next);
+            }
+            if self.icon_button(ui, Icon::Repeat, 22.0, repeat_on).clicked() {
+                actions.extend(self.app.cycle_repeat());
+            }
+        });
+
+        // Position: time, slider, duration.
+        if let Some(duration) = self.app.current_track().map(|t| t.duration_ms).filter(|d| *d > 0) {
+            let pos = self.app.progress_ms();
+            let muted = th.color(&["muted"], Color32::GRAY);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add_sized(vec2(40.0, 16.0), egui::Label::new(rich(format_duration(pos), 12.0, muted)));
+                let width = (ui.available_width() - 56.0).max(60.0);
+                if let Some(v) = self.slider(ui, pos as f64, duration as f64, width) {
+                    actions.extend(self.app.seek_to(v as u64));
+                }
+                ui.add_sized(vec2(40.0, 16.0), egui::Label::new(rich(format_duration(duration), 12.0, muted)));
+            });
+        }
+        self.run(actions);
+    }
+
+    fn player_right(&mut self, ui: &mut egui::Ui) {
+        let mut actions = Vec::new();
+        ui.horizontal_centered(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if let Some(vol) = self.app.volume() {
+                    if let Some(v) = self.slider(ui, vol as f64, 100.0, 110.0) {
+                        actions.extend(self.app.set_volume_to(v as u8));
+                    }
+                    let _ = self.icon_button(ui, Icon::Volume, 20.0, false);
+                }
+                if self.icon_button(ui, Icon::Devices, 20.0, false).clicked() {
+                    actions.push(Action::LoadDevices);
+                }
+                if self.icon_button(ui, Icon::Queue, 20.0, section(self.app.tab) == Section::Home && self.app.tab == Tab::Queue).clicked() {
+                    actions.extend(self.app.switch_tab(Tab::Queue));
+                }
+            });
+        });
+        self.run(actions);
+    }
+
+    /// A thin slider drawn from the theme. Returns the new value when the user lets go
+    /// of it or clicks on it.
+    fn slider(&self, ui: &mut egui::Ui, value: f64, max: f64, width: f32) -> Option<f64> {
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click_and_drag());
+        let mut shown = value.clamp(0.0, max);
+        let interacting = resp.dragged() || resp.drag_stopped() || resp.clicked();
+        if interacting && let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+            let t = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
+            shown = t * max;
+        }
+        let th = &self.theme;
+        let hover = resp.hovered() || resp.dragged();
+        let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
+        let painter = ui.painter();
+        if let Some(bg) = th.style(&["slider"], false).background {
+            paint_fill(painter, rail, ROUND, bg, None);
+        }
+        let frac = if max > 0.0 { (shown / max) as f32 } else { 0.0 };
+        let fill = Rect::from_min_size(rail.min, vec2(rail.width() * frac, rail.height()));
+        if let Some(bg) = th.style(&["slider-fill"], hover).background {
+            paint_fill(painter, fill, ROUND, bg, None);
+        }
+        if hover {
+            let knob = th.style(&["slider-knob"], false).background.map_or(Color32::WHITE, Fill::color);
+            painter.circle_filled(pos2(fill.right(), rail.center().y), 6.0, knob);
+        }
+        (resp.drag_stopped() || resp.clicked()).then_some(shown)
+    }
+
+    // ---- popups ----
+
+    fn draw_settings(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let mut open = true;
+        let mut chosen = None;
+        egui::Window::new("Theme")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::LEFT_BOTTOM, [250.0, -110.0])
+            .show(ctx, |ui| {
+                for (i, source) in self.sources.iter().enumerate() {
+                    let label = if source.path.is_some() { format!("{} (file)", source.name) } else { source.name.clone() };
+                    if ui.selectable_label(i == self.source, label).clicked() {
+                        chosen = Some(i);
+                    }
+                }
+                ui.separator();
+                match theme::user_dir() {
+                    Some(dir) => ui.label(rich(format!("Own themes: {}", dir.display()), 12.0, Color32::GRAY)),
+                    None => ui.label(rich("No config directory for own themes", 12.0, Color32::GRAY)),
+                };
+                if !self.theme.warnings.is_empty() {
+                    ui.label(rich(format!("{} warnings, see the console", self.theme.warnings.len()), 12.0, Color32::LIGHT_RED));
+                }
+            });
+        self.show_settings = open;
+        if let Some(i) = chosen {
+            self.set_theme(i);
+            save_theme(&self.sources[i].name);
+        }
+    }
+
+    fn draw_picker(&mut self, ctx: &egui::Context) {
+        let Some(picker) = &self.app.picker else { return };
+        let devices: Vec<_> = picker
+            .devices
+            .iter()
+            .map(|d| (d.name.clone(), d.kind.clone(), d.is_active))
+            .collect();
+        let mut chosen = None;
+        let mut close = false;
+        egui::Window::new("Playback device")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                for (i, (name, kind, active)) in devices.iter().enumerate() {
+                    let mark = if *active { "  (active)" } else { "" };
+                    if ui.selectable_label(*active, format!("{name}  [{kind}]{mark}")).clicked() {
+                        chosen = Some(i);
+                    }
+                }
+                ui.separator();
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        if let Some(i) = chosen {
+            let actions = self.app.choose_device(i);
+            self.run(actions);
+        } else if close {
+            self.app.close_picker();
+        }
+    }
+}
+
+/// Downloads and decodes a card image in the background. A failure is reported as `image: None`.
+fn spawn_thumb_load(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, url: String) {
+    tokio::spawn(async move {
+        let image = match client.download_image(&url).await {
+            Ok(bytes) => tokio::task::spawn_blocking(move || tui::cover::decode(&bytes))
+                .await
+                .ok()
+                .flatten(),
+            Err(_) => None,
+        };
+        let _ = tx.send(Msg::Thumb { url, image });
+    });
+}
+
+impl eframe::App for GuiApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{Rgb, RgbImage};
+
+    use super::*;
+    use crate::{
+        models::{Album, Artist, Device, Image, Playlist, PlaylistOwner, PlaylistTracksRef, Queue},
+        tui::app::tests_support::{playing_state, track},
+    };
+
+    fn image(width: u32) -> Image {
+        Image { url: format!("https://img/{width}"), width: Some(width), height: Some(width) }
+    }
+
+    fn album(n: &str) -> Album {
+        Album {
+            id: Some(n.into()),
+            name: format!("Album {n}"),
+            uri: format!("spotify:album:{n}"),
+            artists: vec![Artist {
+                id: None,
+                name: "Daft Punk".into(),
+                uri: String::new(),
+                genres: Vec::new(),
+                images: Vec::new(),
+            }],
+            release_date: Some("2013-05-17".into()),
+            total_tracks: Some(13),
+            images: vec![image(640), image(300), image(64)],
+        }
+    }
+
+    fn playlist(n: &str) -> Playlist {
+        Playlist {
+            id: Some(n.into()),
+            name: format!("PL {n}"),
+            uri: format!("spotify:playlist:{n}"),
+            description: None,
+            owner: Some(PlaylistOwner { id: "o".into(), display_name: Some("Pascal".into()) }),
+            tracks: Some(PlaylistTracksRef { total: 42 }),
+            images: vec![image(300)],
+        }
+    }
+
+    #[test]
+    fn sections_group_the_tabs_like_the_sidebar() {
+        assert_eq!(section(Tab::Playing), Section::Home);
+        assert_eq!(section(Tab::Queue), Section::Home);
+        assert_eq!(section(Tab::Search), Section::Search);
+        for tab in [Tab::Playlists, Tab::Albums, Tab::Liked, Tab::Artists] {
+            assert_eq!(section(tab), Section::Library);
+        }
+        // Every tab can be reached from the strip of its section, except the search tab.
+        for tab in Tab::ALL.into_iter().filter(|t| *t != Tab::Search) {
+            assert!(section_tabs(section(tab)).iter().any(|(t, _)| *t == tab), "{tab:?}");
+        }
+        assert!(section_tabs(Section::Search).is_empty());
+    }
+
+    #[test]
+    fn track_rows_describe_the_lists() {
+        let mut app = App::new();
+        assert!(rows(&app).is_empty());
+        app.tab = Tab::Liked;
+        app.apply(Msg::Liked { tracks: vec![track("x")], total: 1, offset: 1, append: false });
+        assert_eq!(
+            rows(&app),
+            vec![Row { title: "x".into(), detail: String::new(), extra: "3:20".into(), uri: "spotify:track:x".into() }]
+        );
+        app.tab = Tab::Queue;
+        app.apply(Msg::Queue(Queue { currently_playing: None, queue: vec![track("q1"), track("q2")] }));
+        assert_eq!(rows(&app).len(), 2);
+        app.tab = Tab::Search;
+        app.apply(Msg::SearchResults(vec![track("s")]));
+        assert_eq!(rows(&app)[0].title, "s");
+        // Tabs with cards have no track rows.
+        app.tab = Tab::Albums;
+        assert!(rows(&app).is_empty());
+    }
+
+    #[test]
+    fn cards_carry_title_subtitle_and_the_right_image() {
+        let mut app = App::new();
+        app.tab = Tab::Albums;
+        app.apply(Msg::Albums { albums: vec![album("1")], total: 1, offset: 1, append: false });
+        // 300 is the smallest image that is at least 160 wide.
+        assert_eq!(
+            cards(&app),
+            vec![Card {
+                title: "Album 1".into(),
+                subtitle: "2013 \u{b7} Daft Punk".into(),
+                uri: "spotify:album:1".into(),
+                image: Some("https://img/300".into()),
+            }]
+        );
+        app.tab = Tab::Playlists;
+        app.apply(Msg::Playlists(vec![playlist("p")]));
+        let c = cards(&app);
+        assert_eq!(c[0].subtitle, "By Pascal");
+        assert_eq!(c[0].image.as_deref(), Some("https://img/300"));
+        assert_eq!(playlist_cards(&app), c);
+        app.tab = Tab::Artists;
+        app.apply(Msg::Artists {
+            artists: vec![Artist { id: None, name: "A".into(), uri: "spotify:artist:a".into(), genres: vec![], images: vec![] }],
+            total: 1,
+            next: None,
+            append: false,
+        });
+        let c = cards(&app);
+        assert_eq!((c[0].subtitle.as_str(), c[0].image.clone()), ("Artist", None));
+        app.tab = Tab::Liked;
+        assert!(cards(&app).is_empty());
+    }
+
+    #[test]
+    fn an_opened_playlist_shows_tracks_instead_of_cards() {
+        let mut app = App::new();
+        app.tab = Tab::Playlists;
+        app.apply(Msg::Playlists(vec![playlist("p")]));
+        app.apply(Msg::DetailTracks {
+            tab: Tab::Playlists,
+            name: "PL p".into(),
+            uri: "spotify:playlist:p".into(),
+            tracks: vec![track("t1"), track("t2")],
+            total: 2,
+            offset: 2,
+            append: false,
+        });
+        assert_eq!(rows(&app).len(), 2);
+        assert!(cards(&app).is_empty());
+        app.go_back();
+        assert!(rows(&app).is_empty());
+        assert_eq!(cards(&app).len(), 1);
+    }
+
+    #[test]
+    fn color_image_keeps_size_and_pixels() {
+        let mut img = RgbImage::new(3, 2);
+        img.put_pixel(2, 1, Rgb([10, 20, 30]));
+        let c = color_image(&img);
+        assert_eq!(c.resolution(), [3, 2]);
+        assert_eq!(c.pixels()[5], Color32::from_rgb(10, 20, 30));
+    }
+
+    #[test]
+    fn translucent_colors_are_laid_over_the_background() {
+        let bg = Color32::from_rgb(100, 100, 100);
+        assert_eq!(over(bg, Color32::from_rgba_unmultiplied(200, 200, 200, 0)), bg);
+        assert_eq!(over(bg, Color32::from_rgb(200, 0, 0)), Color32::from_rgb(200, 0, 0));
+        let half = over(Color32::BLACK, Color32::from_rgba_unmultiplied(255, 255, 255, 128));
+        assert!((127..=129).contains(&half.r()), "{half:?}");
+        assert!(luminance(Color32::WHITE) > 250.0 && luminance(Color32::BLACK) < 1.0);
+    }
+
+    #[test]
+    fn corners_are_clamped_to_the_element() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 20.0));
+        assert_eq!(corner(ROUND, rect), CornerRadius::same(10));
+        assert_eq!(corner(4.0, rect), CornerRadius::same(4));
+        assert_eq!(corner(-3.0, rect), CornerRadius::same(0));
+    }
+
+    #[test]
+    fn a_theme_name_or_a_css_file_picks_the_theme() {
+        let mut sources = theme::available(None);
+        assert_eq!(pick_source(&mut sources, "daylight"), Some(1));
+        assert_eq!(pick_source(&mut sources, "no such theme"), None);
+        let path = std::env::temp_dir().join(format!("cr1tify-pick-{}.css", std::process::id()));
+        std::fs::write(&path, ".a { color: #fff; }").unwrap();
+        let i = pick_source(&mut sources, path.to_str().unwrap()).unwrap();
+        assert_eq!(sources[i].path.as_deref(), Some(path.as_path()));
+        assert_eq!(sources.len(), 4);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    fn gui() -> GuiApp {
+        // Nothing listens on port 1: background requests fail, the window must still work.
+        let session = crate::Session {
+            client_id: "cid".into(),
+            redirect_uri: "http://127.0.0.1:8888/callback".into(),
+            token: crate::auth::Token {
+                access_token: "t".into(),
+                refresh_token: None,
+                expires_at: u64::MAX,
+                scope: String::new(),
+            },
+        };
+        let client = Client::new(session, None).with_base_urls("http://127.0.0.1:1", "http://127.0.0.1:1");
+        GuiApp::new(Arc::new(client), theme::available(None), 0)
+    }
+
+    fn frame(gui: &mut GuiApp, ctx: &egui::Context) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| gui.draw(ui));
+        output.textures_delta.clear();
+    }
+
+    fn fill(gui: &mut GuiApp) {
+        gui.app.apply(Msg::Playback(Some(playing_state())));
+        gui.app.apply(Msg::Me("Pascal".into()));
+        gui.app.apply(Msg::Playlists((0..30).map(|i| playlist(&i.to_string())).collect()));
+        gui.app.apply(Msg::Albums { albums: vec![album("1"), album("2")], total: 2, offset: 2, append: false });
+        gui.app.apply(Msg::Liked {
+            tracks: (0..60).map(|i| track(&format!("t{i}"))).collect(),
+            total: 60,
+            offset: 60,
+            append: false,
+        });
+        gui.app.apply(Msg::SearchResults(vec![track("s")]));
+        gui.app.apply(Msg::Queue(Queue { currently_playing: None, queue: vec![track("q")] }));
+    }
+
+    #[tokio::test]
+    async fn every_tab_draws_in_every_theme() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        for index in 0..gui.sources.len() {
+            gui.set_theme(index);
+            for tab in Tab::ALL {
+                gui.app.tab = tab;
+                frame(&mut gui, &ctx);
+                frame(&mut gui, &ctx);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_opened_playlist_settings_and_picker_draw() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        gui.app.tab = Tab::Playlists;
+        gui.app.apply(Msg::DetailTracks {
+            tab: Tab::Playlists,
+            name: "PL 1".into(),
+            uri: "spotify:playlist:1".into(),
+            tracks: (0..5).map(|i| track(&format!("d{i}"))).collect(),
+            total: 5,
+            offset: 5,
+            append: false,
+        });
+        gui.show_settings = true;
+        gui.app.apply(Msg::Devices(vec![Device {
+            id: Some("d".into()),
+            name: "PC".into(),
+            kind: "Computer".into(),
+            is_active: true,
+            volume_percent: Some(40),
+        }]));
+        frame(&mut gui, &ctx);
+        assert!(gui.app.picker.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_cover_becomes_a_texture_and_goes_away_with_the_state() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        gui.app.apply(Msg::Playback(Some(playing_state())));
+        gui.app.cover = Some(crate::tui::app::CoverImage {
+            url: "u".into(),
+            image: RgbImage::from_pixel(8, 8, Rgb([1, 2, 3])),
+        });
+        frame(&mut gui, &ctx);
+        assert!(gui.texture.as_ref().is_some_and(|(url, _)| url == "u"));
+        gui.app.cover = None;
+        frame(&mut gui, &ctx);
+        assert!(gui.texture.is_none());
+    }
+
+    #[tokio::test]
+    async fn thumbnails_are_requested_once_and_stored_when_they_arrive() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        assert!(gui.thumb("https://img/a").is_none());
+        assert_eq!(gui.thumbs_in_flight, 1);
+        // Asked again while loading: no second download.
+        assert!(gui.thumb("https://img/a").is_none());
+        assert_eq!(gui.thumbs_in_flight, 1);
+        // Only a few downloads run at the same time.
+        for i in 0..20 {
+            gui.thumb(&format!("https://img/{i}"));
+        }
+        assert_eq!(gui.thumbs_in_flight, MAX_THUMBS_IN_FLIGHT);
+
+        gui.tx
+            .send(Msg::Thumb { url: "https://img/a".into(), image: Some(RgbImage::from_pixel(4, 4, Rgb([9, 9, 9]))) })
+            .unwrap();
+        gui.tx.send(Msg::Thumb { url: "https://img/0".into(), image: None }).unwrap();
+        gui.pump(&ctx);
+        assert!(gui.thumb("https://img/a").is_some());
+        // A failed one is not retried.
+        let before = gui.thumbs_in_flight;
+        assert!(gui.thumb("https://img/0").is_none());
+        assert_eq!(gui.thumbs_in_flight, before);
+    }
+
+    #[tokio::test]
+    async fn switching_the_theme_changes_the_colors_and_marks_visuals_dirty() {
+        let mut gui = gui();
+        gui.theme_dirty = false;
+        let dark = gui.theme.style(&["body"], false).background;
+        gui.set_theme(1);
+        assert!(gui.theme_dirty);
+        assert_eq!(gui.theme.name, "daylight");
+        assert_ne!(gui.theme.style(&["body"], false).background, dark);
+        // Out of range is ignored.
+        gui.set_theme(99);
+        assert_eq!(gui.theme.name, "daylight");
+    }
+
+    #[tokio::test]
+    async fn an_edited_theme_file_is_reloaded() {
+        let path = std::env::temp_dir().join(format!("cr1tify-reload-{}.css", std::process::id()));
+        std::fs::write(&path, ".body { color: #111111; }").unwrap();
+        let mut sources = theme::available(None);
+        let i = pick_source(&mut sources, path.to_str().unwrap()).unwrap();
+        let session = crate::Session {
+            client_id: "c".into(),
+            redirect_uri: "http://127.0.0.1:8888/callback".into(),
+            token: crate::auth::Token { access_token: "t".into(), refresh_token: None, expires_at: u64::MAX, scope: String::new() },
+        };
+        let client = Client::new(session, None).with_base_urls("http://127.0.0.1:1", "http://127.0.0.1:1");
+        let mut gui = GuiApp::new(Arc::new(client), sources, i);
+        assert_eq!(gui.theme.style(&["body"], false).color, Some(Color32::from_rgb(0x11, 0x11, 0x11)));
+
+        std::fs::write(&path, ".body { color: #222222; }").unwrap();
+        // Make sure the modification time differs even on coarse file systems.
+        let later = SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+        gui.last_theme_check = Instant::now() - THEME_CHECK_EVERY;
+        gui.check_theme_reload();
+        assert_eq!(gui.theme.style(&["body"], false).color, Some(Color32::from_rgb(0x22, 0x22, 0x22)));
+        std::fs::remove_file(path).unwrap();
+    }
+}

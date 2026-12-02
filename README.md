@@ -88,15 +88,28 @@ Long lists (Liked Songs, albums, artists, playlist and album tracks) load the ne
 
 ```powershell
 cargo run --features gui --bin cr1tify-gui
+cargo run --features gui --bin cr1tify-gui -- --theme synthwave
 ```
 
-A native window built with egui. It shares its state and API calls with the terminal UI, so it has the same tabs and the same data. The `gui` feature is optional so that the CLI and the terminal UI stay quick to build.
+A native window built with egui, laid out like the Spotify desktop client: a sidebar (Home, Search, Your Library, your playlists, settings, your name), tabs and a grid of cover cards in the middle, a player bar at the bottom. It shares its state and API calls with the terminal UI. The `gui` feature is optional so that the CLI and the terminal UI stay quick to build. Install it with `cargo install --path . --features gui`.
 
-- Click a tab to switch. Click a row to select it, double-click to open a playlist or album or to play a track. Right-click a row for Play / Open, Add to queue, Like and Unlike.
-- Inside a playlist or album, `< Back` leads out again. Long lists load the next page when you scroll to the end.
-- The bar at the bottom shows the cover, the track, a seek slider, Prev / Play / Next, Shuffle, Repeat, a device picker and a volume slider. `space` toggles play and pause.
-- The Search tab has a text box, `Enter` or the button runs the search.
-- Install it with `cargo install --path . --features gui`.
+- Home shows what plays now and your playlists, with a Queue tab. Your Library has Playlists, Albums, Liked Songs and Artists. Playlists and albums are cards: click opens, the green button on a card plays it. Artists are round and play on click.
+- Track lists: double-click plays, right-click gives Play, Add to queue, Like, Unlike. Long lists load the next page when you scroll to the end.
+- Player bar: cover, title, a heart that shows and toggles whether the track is liked, shuffle, previous, play/pause, next, repeat, seek slider, queue, device picker and volume. `space` toggles play and pause.
+
+### Themes (CSS)
+
+The look comes from a CSS file. Three come with the program (`themes/*.css`): `spotify-dark` (default), `daylight` and `synthwave`. Pick one in Settings (saved for the next start) or with `--theme NAME`. Your own theme is a `.css` file in `%APPDATA%\cr1tify	hemes` (the Settings popup shows the folder), or any file passed as `--theme path	oile.css`. A file with the name of a built-in theme replaces it. A theme file is reloaded as soon as you save it, so you can edit while the window runs. Problems in a theme (unknown property, bad color) are printed to the console and skipped.
+
+```css
+:root { --accent: #1ed760; }                       /* custom properties, var(--accent) */
+.sidebar { background: linear-gradient(to bottom, #2b2220, #1a1413); width: 232px; }
+.tab.active { color: #fff; border-color: var(--accent); }
+.card:hover { background: rgba(255, 255, 255, 0.07); }
+.card-image.round { border-radius: 50%; }
+```
+
+It is a subset of CSS: class selectors (`.a`, `.a.b`, lists with `,`), the `:hover` pseudo class, `var()`, comments. Properties: `background` (color or vertical `linear-gradient`), `color`, `border-color`, `border-radius`, `font-size`, `width`, `height`, `padding`. Which property matters depends on the element, for example `border-color` is the underline of a tab and the bar next to the active sidebar entry. Classes: `body sidebar sidebar-item sidebar-heading sidebar-caption tab content title subtitle muted accent card card-image card-play row icon button button-primary player slider slider-fill slider-knob input popup status`, with the modifiers `active selected playing round error`. `themes/spotify-dark.css` lists them all and is the best starting point.
 
 ## Library
 

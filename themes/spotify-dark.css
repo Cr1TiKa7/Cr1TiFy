@@ -1,0 +1,72 @@
+/*
+  Cr1TiFy theme: spotify-dark
+  Dark with the warm brown tint of the desktop client.
+
+  Own themes: copy this file into <config dir>/cr1tify/themes/ (on Windows
+  %APPDATA%\cr1tify\themes), rename it and edit it. It is picked up in the
+  settings popup and reloaded while you save it.
+
+  Classes you can style (see README for the list of properties):
+    .body .sidebar .sidebar-item .sidebar-heading .sidebar-caption
+    .tab .content .title .subtitle .muted .accent
+    .card .card-image .card-play .row .icon .button .button-primary
+    .player .slider .slider-fill .slider-knob .input .popup .status
+  Modifiers: .active .selected .playing .round .error, and :hover
+*/
+
+:root {
+  --accent: #1ed760;
+  --text: #ffffff;
+  --muted: #b3b3b3;
+  --hover: rgba(255, 255, 255, 0.10);
+  --selected: rgba(255, 255, 255, 0.18);
+}
+
+.body        { background: #1c1514; color: var(--text); font-size: 14px; }
+.accent      { color: var(--accent); }
+.muted       { color: var(--muted); }
+
+.sidebar     { background: linear-gradient(to bottom, #2b2220, #1a1413); color: var(--muted); width: 232px; }
+.sidebar-item        { color: var(--muted); font-size: 15px; }
+.sidebar-item:hover  { color: var(--text); background: var(--hover); }
+.sidebar-item.active { color: var(--text); border-color: var(--accent); }
+.sidebar-heading     { color: #8c8c8c; font-size: 11px; }
+.sidebar-caption     { color: #8c8c8c; font-size: 10px; }
+
+.content     { background: linear-gradient(to bottom, #3a2c28, #181211); padding: 28px; }
+.tab         { color: var(--muted); font-size: 16px; }
+.tab:hover   { color: var(--text); }
+.tab.active  { color: var(--text); border-color: var(--accent); }
+.title       { color: var(--text); font-size: 30px; }
+.subtitle    { color: var(--muted); font-size: 15px; }
+
+.card        { background: transparent; color: var(--text); width: 172px; border-radius: 6px; padding: 14px; font-size: 14px; }
+.card:hover  { background: rgba(255, 255, 255, 0.07); }
+.card-image  { border-radius: 4px; }
+.card-image.round { border-radius: 50%; }
+.card-play   { background: var(--accent); color: #000000; }
+
+.row           { color: var(--text); border-radius: 4px; height: 44px; font-size: 14px; }
+.row:hover     { background: var(--hover); }
+.row.selected  { background: var(--selected); }
+.row.playing   { color: var(--accent); }
+
+.player      { background: linear-gradient(to bottom, #5a4338, #3e2e27); color: var(--text); height: 96px; }
+.icon        { color: #d8d0cc; }
+.icon:hover  { color: var(--text); }
+.icon.active { color: var(--accent); }
+
+.button           { background: rgba(255, 255, 255, 0.12); color: var(--text); border-radius: 16px; }
+.button:hover     { background: rgba(255, 255, 255, 0.22); }
+.button-primary   { background: transparent; border-color: var(--text); color: var(--text); border-radius: 50%; }
+.button-primary:hover { background: rgba(255, 255, 255, 0.15); }
+
+.slider       { background: rgba(255, 255, 255, 0.28); }
+.slider-fill  { background: var(--text); }
+.slider-fill:hover { background: var(--accent); }
+.slider-knob  { background: var(--text); }
+
+.input       { background: rgba(255, 255, 255, 0.12); color: var(--text); border-radius: 22px; }
+.popup       { background: #2b2220; color: var(--text); border-radius: 8px; }
+.status      { color: var(--accent); }
+.status.error { color: #ff6b6b; }

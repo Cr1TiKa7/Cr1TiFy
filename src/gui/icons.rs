@@ -1,0 +1,157 @@
+//! Small icons drawn with shapes, so they look the same on every system and take the
+//! color of the theme. The default egui fonts have no media symbols.
+
+use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, vec2};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Play,
+    Pause,
+    Prev,
+    Next,
+    Shuffle,
+    Repeat,
+    Heart,
+    Queue,
+    Devices,
+    Volume,
+    Back,
+    Home,
+    Search,
+    Library,
+    Settings,
+    User,
+}
+
+/// Draws `icon` into `rect`. `filled` fills the shapes that have an outline and a solid form.
+pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: bool) {
+    let side = rect.width().min(rect.height());
+    let rect = Rect::from_center_size(rect.center(), vec2(side, side));
+    let p = |x: f32, y: f32| rect.min + vec2(x * side, y * side);
+    let stroke = Stroke::new((side / 11.0).max(1.4), color);
+    let line = |pts: &[(f32, f32)]| {
+        painter.add(Shape::line(pts.iter().map(|&(x, y)| p(x, y)).collect(), stroke));
+    };
+    let solid = |pts: &[(f32, f32)]| {
+        painter.add(Shape::convex_polygon(
+            pts.iter().map(|&(x, y)| p(x, y)).collect(),
+            color,
+            Stroke::NONE,
+        ));
+    };
+    let bar = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        painter.rect_filled(Rect::from_min_max(p(x0, y0), p(x1, y1)), 1.0, color);
+    };
+    match icon {
+        Icon::Play => solid(&[(0.30, 0.18), (0.30, 0.82), (0.82, 0.50)]),
+        Icon::Pause => {
+            bar(0.26, 0.2, 0.43, 0.8);
+            bar(0.57, 0.2, 0.74, 0.8);
+        }
+        Icon::Prev => {
+            bar(0.2, 0.25, 0.29, 0.75);
+            solid(&[(0.80, 0.22), (0.80, 0.78), (0.32, 0.50)]);
+        }
+        Icon::Next => {
+            bar(0.71, 0.25, 0.80, 0.75);
+            solid(&[(0.20, 0.22), (0.20, 0.78), (0.68, 0.50)]);
+        }
+        Icon::Shuffle => {
+            line(&[(0.10, 0.30), (0.38, 0.30), (0.62, 0.70), (0.78, 0.70)]);
+            line(&[(0.10, 0.70), (0.38, 0.70), (0.62, 0.30), (0.78, 0.30)]);
+            solid(&[(0.76, 0.18), (0.76, 0.42), (0.94, 0.30)]);
+            solid(&[(0.76, 0.58), (0.76, 0.82), (0.94, 0.70)]);
+        }
+        Icon::Repeat => {
+            line(&[(0.14, 0.62), (0.14, 0.36), (0.70, 0.36)]);
+            solid(&[(0.68, 0.22), (0.68, 0.50), (0.90, 0.36)]);
+            line(&[(0.86, 0.38), (0.86, 0.64), (0.30, 0.64)]);
+            solid(&[(0.32, 0.50), (0.32, 0.78), (0.10, 0.64)]);
+        }
+        Icon::Heart => {
+            // The classic parametric heart, scaled into the unit square.
+            let pts: Vec<Pos2> = (0..48)
+                .map(|i| {
+                    let t = i as f32 / 48.0 * std::f32::consts::TAU;
+                    let x = 16.0 * t.sin().powi(3);
+                    let y = -(13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos());
+                    p(0.5 + x / 38.0, 0.46 + y / 38.0)
+                })
+                .collect();
+            if filled {
+                // Star shaped around its middle, so a triangle fan covers it.
+                let mut mesh = Mesh::default();
+                let center = p(0.5, 0.48);
+                mesh.colored_vertex(center, color);
+                for pt in &pts {
+                    mesh.colored_vertex(*pt, color);
+                }
+                for i in 0..pts.len() as u32 {
+                    mesh.add_triangle(0, 1 + i, 1 + (i + 1) % pts.len() as u32);
+                }
+                painter.add(Shape::mesh(mesh));
+            } else {
+                // Segments with round joints: a closed line gets spikes at the sharp tips.
+                for i in 0..pts.len() {
+                    painter.line_segment([pts[i], pts[(i + 1) % pts.len()]], stroke);
+                    painter.circle_filled(pts[i], stroke.width / 2.0, color);
+                }
+            }
+        }
+        Icon::Queue => {
+            line(&[(0.12, 0.28), (0.62, 0.28)]);
+            line(&[(0.12, 0.50), (0.62, 0.50)]);
+            line(&[(0.12, 0.72), (0.40, 0.72)]);
+            solid(&[(0.66, 0.50), (0.66, 0.86), (0.92, 0.68)]);
+        }
+        Icon::Devices => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.12, 0.22), p(0.88, 0.66)),
+                2.0,
+                stroke,
+                eframe::egui::StrokeKind::Inside,
+            );
+            line(&[(0.5, 0.66), (0.5, 0.82)]);
+            line(&[(0.32, 0.82), (0.68, 0.82)]);
+        }
+        Icon::Volume => {
+            solid(&[(0.12, 0.40), (0.30, 0.40), (0.52, 0.20), (0.52, 0.80), (0.30, 0.60), (0.12, 0.60)]);
+            line(&[(0.64, 0.38), (0.72, 0.50), (0.64, 0.62)]);
+            line(&[(0.74, 0.26), (0.86, 0.50), (0.74, 0.74)]);
+        }
+        Icon::Back => {
+            line(&[(0.84, 0.50), (0.16, 0.50)]);
+            line(&[(0.44, 0.22), (0.16, 0.50), (0.44, 0.78)]);
+        }
+        Icon::Home => {
+            if filled {
+                solid(&[(0.10, 0.50), (0.50, 0.14), (0.90, 0.50)]);
+                bar(0.22, 0.48, 0.78, 0.86);
+            } else {
+                line(&[(0.10, 0.50), (0.50, 0.14), (0.90, 0.50)]);
+                line(&[(0.22, 0.44), (0.22, 0.86), (0.78, 0.86), (0.78, 0.44)]);
+            }
+        }
+        Icon::Search => {
+            painter.circle_stroke(p(0.44, 0.44), side * 0.26, Stroke::new(stroke.width + if filled { 1.0 } else { 0.0 }, color));
+            line(&[(0.64, 0.64), (0.88, 0.88)]);
+        }
+        Icon::Library => {
+            bar(0.14, 0.18, 0.26, 0.82);
+            bar(0.36, 0.18, 0.48, 0.82);
+            line(&[(0.62, 0.20), (0.86, 0.80)]);
+        }
+        Icon::Settings => {
+            painter.circle_stroke(p(0.5, 0.5), side * 0.17, stroke);
+            for i in 0..8 {
+                let a = i as f32 / 8.0 * std::f32::consts::TAU;
+                let (c, s) = (a.cos(), a.sin());
+                line(&[(0.5 + 0.26 * c, 0.5 + 0.26 * s), (0.5 + 0.38 * c, 0.5 + 0.38 * s)]);
+            }
+        }
+        Icon::User => {
+            painter.circle_stroke(p(0.5, 0.34), side * 0.17, stroke);
+            line(&[(0.16, 0.86), (0.20, 0.66), (0.80, 0.66), (0.84, 0.86)]);
+        }
+    }
+}

@@ -81,6 +81,10 @@ pub enum Action {
     /// Loads followed artists, continuing after the cursor of the previous page.
     LoadArtists { after: Option<String> },
     LoadQueue,
+    /// Loads the display name of the logged in user.
+    LoadMe,
+    /// Asks whether the track with this URI is in the Liked Songs.
+    CheckLiked(String),
     Search(String),
     AddToQueue(String),
     Like(String),
@@ -131,6 +135,12 @@ pub enum Msg {
     /// A page of followed artists. `next` is the cursor for the following page.
     Artists { artists: Vec<Artist>, total: u32, next: Option<String>, append: bool },
     Queue(Queue),
+    /// The display name of the logged in user.
+    Me(String),
+    /// Whether the track with this URI is in the Liked Songs.
+    LikedState { uri: String, liked: bool },
+    /// A small image for a list entry, loaded by the window. `None` if it failed.
+    Thumb { url: String, image: Option<image::RgbImage> },
     SearchResults(Vec<Track>),
     /// The list of playback devices; opens the device picker.
     Devices(Vec<Device>),
@@ -216,6 +226,11 @@ pub struct App {
     /// The cover URL that was asked for last, so each cover is requested once.
     cover_requested: Option<String>,
     pub status: Option<Status>,
+    pub user_name: Option<String>,
+    /// Whether the playing track is liked, with the URI the answer belongs to.
+    liked_current: Option<(String, bool)>,
+    /// The track whose liked state was asked for last.
+    like_checked: Option<String>,
     pub quit: bool,
 }
 
@@ -253,6 +268,9 @@ impl App {
             cover: None,
             cover_requested: None,
             status: None,
+            user_name: None,
+            liked_current: None,
+            like_checked: None,
             quit: false,
         }
     }
@@ -299,6 +317,53 @@ impl App {
         }
         self.cover_requested.clone_from(&wanted);
         wanted
+    }
+
+    fn current_track_uri(&self) -> Option<String> {
+        self.current_track()
+            .map(|t| t.uri.clone())
+            .filter(|u| u.starts_with("spotify:track:"))
+    }
+
+    /// If the playing track has not been checked against the Liked Songs yet, returns the
+    /// action that does it and remembers the track. Call after every playback update.
+    pub fn take_like_check(&mut self) -> Option<Action> {
+        let uri = self.current_track_uri();
+        if uri == self.like_checked {
+            return None;
+        }
+        self.like_checked.clone_from(&uri);
+        uri.map(Action::CheckLiked)
+    }
+
+    /// Whether the playing track is known to be in the Liked Songs.
+    pub fn is_current_liked(&self) -> bool {
+        match (&self.liked_current, self.current_track_uri()) {
+            (Some((uri, liked)), Some(now)) => *uri == now && *liked,
+            _ => false,
+        }
+    }
+
+    /// Likes the playing track, or unlikes it if it is liked. Updates the state at once.
+    pub fn toggle_like_current(&mut self) -> Vec<Action> {
+        let Some(uri) = self.current_track_uri() else {
+            self.status = Some(Status { text: "No track is playing".into(), error: true });
+            return Vec::new();
+        };
+        let liked = self.is_current_liked();
+        self.liked_current = Some((uri.clone(), !liked));
+        vec![if liked { Action::Unlike(uri) } else { Action::Like(uri) }]
+    }
+
+    /// Adds the playing track to the queue.
+    pub fn queue_current(&mut self) -> Vec<Action> {
+        match self.current_track_uri() {
+            Some(uri) => vec![Action::AddToQueue(uri)],
+            None => {
+                self.status = Some(Status { text: "No track is playing".into(), error: true });
+                Vec::new()
+            }
+        }
     }
 
     pub fn volume(&self) -> Option<u32> {
@@ -835,6 +900,15 @@ impl App {
                 self.artists_next = next;
             }
             Msg::Queue(q) => self.queue = Some(q),
+            Msg::Me(name) => self.user_name = Some(name),
+            Msg::LikedState { uri, liked } => {
+                // Only the answer for the track that is playing now counts.
+                if self.current_track_uri().as_deref() == Some(uri.as_str()) {
+                    self.liked_current = Some((uri, liked));
+                }
+            }
+            // Only the window uses thumbnails, it takes them before they get here.
+            Msg::Thumb { .. } => {}
             Msg::SearchResults(tracks) => {
                 self.search_results = tracks;
                 self.selected[Tab::Search.index()] = 0;
@@ -931,6 +1005,7 @@ mod tests {
             description: None,
             owner: None,
             tracks: None,
+            images: Vec::new(),
         }
     }
 
@@ -1247,6 +1322,7 @@ mod tests {
             name: format!("Artist {id}"),
             uri: format!("spotify:artist:{id}"),
             genres: Vec::new(),
+            images: Vec::new(),
         }
     }
 
@@ -1575,4 +1651,47 @@ mod tests {
         assert_eq!(app.unlike_selected(), vec![Action::Unlike("spotify:track:t1".into())]);
         assert_eq!(app.liked.len(), 2);
     }
+
+    #[test]
+    fn the_liked_state_of_the_playing_track_is_checked_once_and_toggled() {
+        let mut app = App::new();
+        assert!(app.take_like_check().is_none());
+        assert!(!app.is_current_liked());
+        assert!(app.toggle_like_current().is_empty());
+        assert!(app.queue_current().is_empty());
+
+        app.apply(Msg::Playback(Some(tests_support::playing_state())));
+        assert_eq!(app.take_like_check(), Some(Action::CheckLiked("spotify:track:a".into())));
+        // Asked only once per track.
+        assert!(app.take_like_check().is_none());
+
+        // An answer for another track is dropped.
+        app.apply(Msg::LikedState { uri: "spotify:track:zzz".into(), liked: true });
+        assert!(!app.is_current_liked());
+        app.apply(Msg::LikedState { uri: "spotify:track:a".into(), liked: true });
+        assert!(app.is_current_liked());
+
+        assert_eq!(app.toggle_like_current(), vec![Action::Unlike("spotify:track:a".into())]);
+        assert!(!app.is_current_liked());
+        assert_eq!(app.toggle_like_current(), vec![Action::Like("spotify:track:a".into())]);
+        assert!(app.is_current_liked());
+        assert_eq!(app.queue_current(), vec![Action::AddToQueue("spotify:track:a".into())]);
+
+        // Next track: the state is unknown again and gets checked.
+        let mut next = tests_support::playing_state();
+        next.item = Some(tests_support::track("b"));
+        app.apply(Msg::Playback(Some(next)));
+        assert!(!app.is_current_liked());
+        assert_eq!(app.take_like_check(), Some(Action::CheckLiked("spotify:track:b".into())));
+    }
+
+    #[test]
+    fn user_name_and_thumbs_are_taken_in() {
+        let mut app = App::new();
+        app.apply(Msg::Me("Pascal".into()));
+        assert_eq!(app.user_name.as_deref(), Some("Pascal"));
+        // Thumbnails belong to the window, the app state ignores them.
+        app.apply(Msg::Thumb { url: "u".into(), image: None });
+    }
 }
+
