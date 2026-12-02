@@ -102,6 +102,12 @@ Notices ("Built-in player ready", errors) appear as a small pill above the playe
 
 A native window built with egui, laid out like the Spotify desktop client: a sidebar (Home, Search, Your Library, your playlists, settings, your name), tabs and a grid of cover cards in the middle, a player bar at the bottom. It shares its state and API calls with the terminal UI. The `gui` feature is optional so that the CLI and the terminal UI stay quick to build. Install it with `cargo install --path . --features gui`.
 
+The window has its own title bar (minimize, maximize, close, drag to move, double-click to maximize, resize at the edges) instead of the system frame.
+
+### Home: new releases and the Friday reminder
+
+Spotify does not hand its personal playlists (Release Radar, Discover Weekly, Daily Mixes) to other apps: they are not in the library list and not found by search, even when saved. So the home page of the Spotube themes builds a radar of its own, "New releases": the albums and singles of the artists you follow from the last four weeks, newest first (one request per followed artist, in the background). A green or accent colored "NEW" next to the title and a dot at "Browse" remind you from every Friday until you opened one of them, then they go away until the next Friday (`release-radar-seen` in `%APPDATA%\cr1tify`). "Liked Songs" is an entry of the menu, and clicking the number column of a track plays it right away (double-click works everywhere in the row).
+
 ### Built-in player (works without the Spotify app)
 
 The window starts its own Spotify Connect device named "Cr1TiFy" and plays the audio itself, so the official Spotify app does not have to run. The audio comes from Spotify's official Web Playback SDK, which runs in a hidden 1x1 pixel web view inside the window (WebView2, part of Windows 11 and Edge), so there is only one window. It needs a Spotify Premium account and the `streaming` scope: if you logged in with an older version, run `cr1tify login` once more. A small local web server on 127.0.0.1 (random secret in the path) hands the page and fresh access tokens to the web view. The status line at the bottom of the window shows the progress. Once the device is up, "play" uses it whenever no other device is active; if another device is active (your phone, the Spotify app) it keeps playing there until you pick "Cr1TiFy" in the device list. `--no-player` turns this off. Set `CR1TIFY_PLAYER_DEBUG=1` to print the player's state to the terminal. (librespot was tried first, but Spotify refuses its audio keys for many accounts, see librespot issue 1649.)
@@ -117,6 +123,25 @@ Settings (the gear) has an equalizer for the built-in player: ten bands from 32 
 ### Lyrics
 
 The microphone button in the player bar (and "Lyrics" in the sidebar of the Spotube themes) opens the lyrics page, like in the Spotify app: big lines on a colored background, the line that is sung now is bright and stays near the middle, the others are dimmed. Click a line to jump to it, scroll with the mouse wheel to look around (it follows the song again after a few seconds), `Esc` closes the page. Spotify's own lyrics come from a private API, so the lyrics are fetched from [LRCLIB](https://lrclib.net), a free open database without an account. It is asked for the title, artist, album and length of the song, and only when you open the page. Songs it does not know show "No lyrics found".
+
+### Accent color
+
+Settings has an accent color: a few colors, any color through the picker, or "Theme color" for the one the theme brings. It is dodger blue by default and replaces the accent of every theme (`gui-accent.txt` in `%APPDATA%\cr1tify`). Themes can use `--accent-hover`, `--accent-soft` (see-through, for backgrounds), `--accent-ink` (colored text) and `--on-accent` (readable text on the accent) next to `--accent`; they only get values when an accent is chosen, so give them a fallback: `color: var(--on-accent, #ffffff)`.
+
+### Updates
+
+The window looks for a newer release on GitHub when it starts (switch it off in Settings, or press "Check now" there). A bar under the title bar then offers the version and lets you decide: "Update now", "What's new", "Later" or "Skip this version". Nothing is downloaded or replaced before you click "Update now". The update takes `cr1tify-gui-windows-x64.exe` from the release, checks its SHA-256 against `SHA256SUMS.txt` of the same release, moves the running program aside and puts the new one in its place; "Restart now" starts it. It needs write access to the folder of the program. The choices are kept in `update.json` in `%APPDATA%\cr1tify`.
+
+### Releases (GitHub Actions)
+
+`.github/workflows/release.yml` builds the Windows programs. Push a tag that matches the version in `Cargo.toml` and it tests, builds and publishes a release with `cr1tify-gui-windows-x64.exe`, `cr1tify-windows-x64.exe` and `SHA256SUMS.txt`:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+"Run workflow" on the Actions page builds the same files without publishing them. To publish a new version raise `version` in `Cargo.toml` first; the updater compares it with the tag of the latest release.
 
 ### Themes (CSS)
 
