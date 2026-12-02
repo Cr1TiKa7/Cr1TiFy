@@ -55,6 +55,8 @@
 
 .input       { background: rgba(255, 255, 255, 0.10); color: var(--text); border-radius: 22px; }
 .popup       { background: #231048; color: var(--text); border-radius: 12px; }
+.lyrics      { background: linear-gradient(to bottom, #6b2fb5, #1d0a40); color: #ffffff; }
+.lyrics-dim  { color: rgba(255, 255, 255, 0.45); }
 .toast       { background: #24104d; border-color: rgba(255, 255, 255, 0.18); }
 .status      { color: var(--accent2); }
 .status.error { color: #ff6b6b; }

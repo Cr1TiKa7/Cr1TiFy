@@ -15,6 +15,7 @@ pub mod client;
 pub mod error;
 #[cfg(feature = "gui")]
 pub mod gui;
+pub mod lyrics;
 pub mod models;
 pub mod webplayer;
 pub mod tui;

@@ -110,6 +110,10 @@ The window starts its own Spotify Connect device named "Cr1TiFy" and plays the a
 - Track lists: double-click plays, right-click gives Play, Add to queue, Like, Unlike. Long lists load the next page when you scroll to the end.
 - Player bar: cover, title, a heart that shows and toggles whether the track is liked, shuffle, previous, play/pause, next, repeat, seek slider, queue, device picker and volume. `space` toggles play and pause, `Ctrl` with left or right skips, `Ctrl` with up or down changes the volume.
 
+### Lyrics
+
+The microphone button in the player bar (and "Lyrics" in the sidebar of the Spotube themes) opens the lyrics page, like in the Spotify app: big lines on a colored background, the line that is sung now is bright and stays near the middle, the others are dimmed. Click a line to jump to it, scroll with the mouse wheel to look around (it follows the song again after a few seconds), `Esc` closes the page. Spotify's own lyrics come from a private API, so the lyrics are fetched from [LRCLIB](https://lrclib.net), a free open database without an account. It is asked for the title, artist, album and length of the song, and only when you open the page. Songs it does not know show "No lyrics found".
+
 ### Themes (CSS)
 
 The look comes from a CSS file. Five come with the program (`themes/*.css`): `spotify-dark` (default), `daylight`, `synthwave`, and the two Spotube style themes `spotube-dark` and `spotube-light` (flat, with a pill navigation, rows of cards on the home page and the slider above the controls). A theme picks that layout with `--layout: spotube;` in `:root`. Pick one in Settings (saved for the next start) or with `--theme NAME`. Your own theme is a `.css` file in `%APPDATA%\cr1tify\themes` (the Settings popup shows the folder), or any file passed as `--theme path\to\file.css`. A file with the name of a built-in theme replaces it. A theme file is reloaded as soon as you save it, so you can edit while the window runs. Problems in a theme (unknown property, bad color) are printed to the console and skipped.

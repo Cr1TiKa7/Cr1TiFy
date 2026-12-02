@@ -10,7 +10,8 @@
     .body .sidebar .sidebar-item .sidebar-heading .sidebar-caption
     .tab .content .title .subtitle .muted .accent
     .card .card-image .card-play .row .icon .button .button-primary
-    .player .slider .slider-fill .slider-knob .input .popup .status
+    .player .slider .slider-fill .slider-knob .input .popup .toast .status
+    .lyrics .lyrics-dim
   Modifiers: .active .selected .playing .round .error, and :hover
 */
 
@@ -68,6 +69,8 @@
 
 .input       { background: rgba(255, 255, 255, 0.12); color: var(--text); border-radius: 22px; }
 .popup       { background: #2b2220; color: var(--text); border-radius: 8px; }
+.lyrics      { background: linear-gradient(to bottom, #7a4a36, #2e1b14); color: #ffffff; }
+.lyrics-dim  { color: rgba(255, 255, 255, 0.45); }
 .toast       { background: #2b2b2b; border-color: rgba(255, 255, 255, 0.14); }
 .status      { color: var(--accent); }
 .status.error { color: #ff6b6b; }

@@ -9,6 +9,7 @@
 //! come back as [`Msg`]. This module draws that state and turns clicks into calls on [`App`].
 
 mod icons;
+mod lyrics_view;
 pub mod theme;
 
 use std::{
@@ -34,6 +35,7 @@ use crate::{
     },
 };
 use icons::Icon;
+use lyrics_view::{LyricsAnswer, LyricsState};
 use theme::{DEFAULT_THEME, Fill, Layout, ROUND, Theme, ThemeSource};
 
 /// Playback is re-read from Spotify this often.
@@ -387,6 +389,17 @@ struct GuiApp {
     /// The library tab the sidebar entry leads back to.
     library_tab: Tab,
     show_settings: bool,
+    /// The lyrics page is open instead of the normal content.
+    show_lyrics: bool,
+    /// Lyrics by song (see `lyrics_view`).
+    lyrics: HashMap<String, LyricsState>,
+    lyrics_tx: mpsc::UnboundedSender<LyricsAnswer>,
+    lyrics_rx: mpsc::UnboundedReceiver<LyricsAnswer>,
+    lyrics_base: String,
+    /// The song the lyrics page shows, the scroll offset and until when the user scrolls.
+    lyrics_key: Option<String>,
+    lyrics_scroll: f32,
+    lyrics_free_until: Option<Instant>,
     /// The app icon as a texture, for the brand row of the Spotube sidebar.
     brand: Option<egui::TextureHandle>,
     /// The notice being shown and since when, to remove it after a while.
@@ -409,6 +422,7 @@ impl GuiApp {
         for w in &theme.warnings {
             eprintln!("theme {}: {w}", theme.name);
         }
+        let (lyrics_tx, lyrics_rx) = mpsc::unbounded_channel();
         let mut this = Self {
             app: App::new(),
             client,
@@ -426,6 +440,14 @@ impl GuiApp {
             theme_dirty: true,
             library_tab: Tab::Playlists,
             show_settings: false,
+            show_lyrics: false,
+            lyrics: HashMap::new(),
+            lyrics_tx,
+            lyrics_rx,
+            lyrics_base: crate::lyrics::DEFAULT_BASE_URL.into(),
+            lyrics_key: None,
+            lyrics_scroll: 0.0,
+            lyrics_free_until: None,
             brand: None,
             toast_since: None,
             player_url: None,
@@ -624,6 +646,7 @@ impl GuiApp {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.pump(&ctx);
+        self.collect_lyrics();
         self.sync_texture(&ctx);
         self.check_theme_reload();
         if self.theme_dirty {
@@ -648,6 +671,9 @@ impl GuiApp {
         self.draw_settings(&ctx);
         self.draw_picker(&ctx);
 
+        if self.show_lyrics && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_lyrics = false;
+        }
         if !ctx.egui_wants_keyboard_input() {
             let actions = ctx.input(|i| shortcut_actions(&mut self.app, &|key, command| i.key_pressed(key) && i.modifiers.command == command));
             self.run(actions);
@@ -718,17 +744,25 @@ impl GuiApp {
         ui.scope_builder(UiBuilder::new().max_rect(nav), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             let current = section(self.app.tab);
-            if self.sidebar_item(ui, Icon::Home, "Browse", self.app.tab == Tab::Playing).clicked() {
+            let lyrics = self.show_lyrics;
+            if self.sidebar_item(ui, Icon::Home, "Browse", !lyrics && self.app.tab == Tab::Playing).clicked() {
+                self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(Tab::Playing));
             }
-            if self.sidebar_item(ui, Icon::Search, "Search", current == Section::Search).clicked() {
+            if self.sidebar_item(ui, Icon::Search, "Search", !lyrics && current == Section::Search).clicked() {
+                self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(Tab::Search));
             }
-            if self.sidebar_item(ui, Icon::Library, "Library", current == Section::Library).clicked() {
+            if self.sidebar_item(ui, Icon::Library, "Library", !lyrics && current == Section::Library).clicked() {
+                self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(self.library_tab));
             }
-            if self.sidebar_item(ui, Icon::Queue, "Queue", self.app.tab == Tab::Queue).clicked() {
+            if self.sidebar_item(ui, Icon::Queue, "Queue", !lyrics && self.app.tab == Tab::Queue).clicked() {
+                self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(Tab::Queue));
+            }
+            if self.sidebar_item(ui, Icon::Lyrics, "Lyrics", lyrics).clicked() {
+                self.toggle_lyrics();
             }
         });
 
@@ -785,13 +819,17 @@ impl GuiApp {
             ui.add_space(6.0);
 
             let current = section(self.app.tab);
-            if self.sidebar_item(ui, Icon::Home, "Home", current == Section::Home).clicked() {
+            let lyrics = self.show_lyrics;
+            if self.sidebar_item(ui, Icon::Home, "Home", !lyrics && current == Section::Home).clicked() {
+                self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(Tab::Playing));
             }
-            if self.sidebar_item(ui, Icon::Search, "Search", current == Section::Search).clicked() {
+            if self.sidebar_item(ui, Icon::Search, "Search", !lyrics && current == Section::Search).clicked() {
+                self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(Tab::Search));
             }
-            if self.sidebar_item(ui, Icon::Library, "Your Library", current == Section::Library).clicked() {
+            if self.sidebar_item(ui, Icon::Library, "Your Library", !lyrics && current == Section::Library).clicked() {
+                self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(self.library_tab));
             }
 
@@ -809,6 +847,7 @@ impl GuiApp {
                 .show(ui, |ui| {
                     for (i, name) in names.iter().enumerate() {
                         if self.sidebar_playlist(ui, name).clicked() {
+                            self.show_lyrics = false;
                             actions.extend(self.open_playlist(i));
                         }
                     }
@@ -884,6 +923,11 @@ impl GuiApp {
         let rect = ui.max_rect();
         if let Some(bg) = st.background {
             paint_fill(ui.painter(), rect, 0.0, bg, Some(CONTENT_FADE));
+        }
+        if self.show_lyrics {
+            self.draw_lyrics(ui, rect);
+            self.draw_toast(ui, rect);
+            return;
         }
         let inner = rect.shrink2(vec2(st.padding.unwrap_or(28.0), st.padding.unwrap_or(28.0)));
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
@@ -1718,7 +1762,11 @@ impl GuiApp {
             if self.icon_button(ui, Icon::Devices, 20.0, false).clicked() {
                 actions.push(Action::LoadDevices);
             }
-            if self.icon_button(ui, Icon::Queue, 20.0, self.app.tab == Tab::Queue).clicked() {
+            if self.icon_button(ui, Icon::Lyrics, 20.0, self.show_lyrics).clicked() {
+                self.toggle_lyrics();
+            }
+            if self.icon_button(ui, Icon::Queue, 20.0, !self.show_lyrics && self.app.tab == Tab::Queue).clicked() {
+                self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(Tab::Queue));
             }
         });
@@ -1740,7 +1788,11 @@ impl GuiApp {
             if self.icon_button(ui, Icon::Devices, 20.0, false).clicked() {
                 actions.push(Action::LoadDevices);
             }
-            if self.icon_button(ui, Icon::Queue, 20.0, section(self.app.tab) == Section::Home && self.app.tab == Tab::Queue).clicked() {
+            if self.icon_button(ui, Icon::Lyrics, 20.0, self.show_lyrics).clicked() {
+                self.toggle_lyrics();
+            }
+            if self.icon_button(ui, Icon::Queue, 20.0, !self.show_lyrics && self.app.tab == Tab::Queue).clicked() {
+                self.show_lyrics = false;
                 actions.extend(self.app.switch_tab(Tab::Queue));
             }
         });
@@ -2124,6 +2176,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_lyrics_page_draws_in_every_state_and_theme() {
+        use crate::lyrics::{Line, Lyrics};
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        gui.toggle_lyrics();
+        let key = lyrics_view_key(&gui);
+        let synced = Lyrics {
+            lines: (0..40).map(|i| Line { time_ms: Some(i * 5_000), text: if i % 7 == 6 { String::new() } else { format!("Line number {i} of the song") } }).collect(),
+            synced: true,
+            instrumental: false,
+        };
+        let plain = Lyrics { lines: vec![Line { time_ms: None, text: "just text".into() }; 5], synced: false, instrumental: false };
+        let states = [
+            LyricsState::Loading,
+            LyricsState::Missing,
+            LyricsState::Failed("offline".into()),
+            LyricsState::Ready(Arc::new(Lyrics { lines: Vec::new(), synced: false, instrumental: true })),
+            LyricsState::Ready(Arc::new(plain)),
+            LyricsState::Ready(Arc::new(synced)),
+        ];
+        for index in 0..gui.sources.len() {
+            gui.set_theme(index);
+            for state in &states {
+                let copy = match state {
+                    LyricsState::Loading => LyricsState::Loading,
+                    LyricsState::Missing => LyricsState::Missing,
+                    LyricsState::Failed(e) => LyricsState::Failed(e.clone()),
+                    LyricsState::Ready(l) => LyricsState::Ready(l.clone()),
+                };
+                gui.lyrics.insert(key.clone(), copy);
+                frame(&mut gui, &ctx);
+                frame(&mut gui, &ctx);
+            }
+        }
+        // Nothing playing: a hint instead of a lookup.
+        gui.app.apply(Msg::Playback(None));
+        frame(&mut gui, &ctx);
+    }
+
+    /// The key the lyrics of the playing song are stored under.
+    fn lyrics_view_key(gui: &GuiApp) -> String {
+        let track = gui.app.current_track().expect("a track plays").clone();
+        if track.uri.is_empty() { format!("{}|{}", track.name, track.artist_names()) } else { track.uri }
+    }
+
+    #[test]
+    fn toggling_the_lyrics_retries_failed_lookups_only() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut gui = gui();
+        gui.lyrics.insert("a".into(), LyricsState::Failed("x".into()));
+        gui.lyrics.insert("b".into(), LyricsState::Missing);
+        gui.toggle_lyrics();
+        assert!(gui.show_lyrics && !gui.lyrics.contains_key("a") && gui.lyrics.contains_key("b"));
+        gui.toggle_lyrics();
+        assert!(!gui.show_lyrics);
+    }
+
+    #[tokio::test]
     async fn a_notice_fades_in_and_removes_itself() {
         let mut gui = gui();
         let t0 = Instant::now();
@@ -2159,7 +2271,9 @@ mod tests {
             },
         };
         let client = Client::new(session, None).with_base_urls("http://127.0.0.1:1", "http://127.0.0.1:1");
-        GuiApp::new(Arc::new(client), theme::available(None), 0, false)
+        let mut gui = GuiApp::new(Arc::new(client), theme::available(None), 0, false);
+        gui.lyrics_base = "http://127.0.0.1:1".into();
+        gui
     }
 
     fn frame(gui: &mut GuiApp, ctx: &egui::Context) {
