@@ -203,6 +203,39 @@ impl Client {
         .await
     }
 
+    /// Your most listened tracks of a time range (`short_term`, `medium_term`, `long_term`).
+    /// Needs the `user-top-read` scope.
+    pub async fn top_tracks(&self, range: &str, limit: u32) -> Result<Page<Track>> {
+        self.get("/me/top/tracks", &[("time_range", range.to_owned()), ("limit", limit.to_string())]).await
+    }
+
+    /// Your most listened artists of a time range. Needs the `user-top-read` scope.
+    pub async fn top_artists(&self, range: &str, limit: u32) -> Result<Page<Artist>> {
+        self.get("/me/top/artists", &[("time_range", range.to_owned()), ("limit", limit.to_string())]).await
+    }
+
+    /// The tracks played last, newest first (Spotify keeps at most 50).
+    /// Needs the `user-read-recently-played` scope.
+    pub async fn recently_played(&self, limit: u32) -> Result<Vec<crate::stats::Played>> {
+        let body: crate::stats::RecentBody = self.get("/me/player/recently-played", &[("limit", limit.to_string())]).await?;
+        Ok(body.into_played())
+    }
+
+    /// Logs in again in the browser, with all permissions the app uses today, and keeps the
+    /// new session. For when a feature needs a permission the old login did not ask for.
+    pub async fn relogin(&self, on_url: impl FnOnce(&str)) -> Result<()> {
+        let (client_id, redirect_uri) = {
+            let session = self.session.lock().await;
+            (session.client_id.clone(), session.redirect_uri.clone())
+        };
+        let session = auth::login(&self.http, &client_id, &redirect_uri, auth::DEFAULT_SCOPES, on_url).await?;
+        if let Some(store) = &self.store {
+            store.save(&session)?;
+        }
+        *self.session.lock().await = session;
+        Ok(())
+    }
+
     /// Saved ("liked") tracks. Needs the `user-library-read` scope.
     pub async fn saved_tracks(&self, limit: u32, offset: u32) -> Result<Page<SavedTrack>> {
         self.get(

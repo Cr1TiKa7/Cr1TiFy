@@ -108,6 +108,9 @@ pub struct Track {
     pub artists: Vec<Artist>,
     #[serde(default)]
     pub album: Option<Album>,
+    /// 0 to 100, how popular the track is right now. Not always sent.
+    #[serde(default)]
+    pub popularity: Option<u32>,
 }
 
 impl Track {

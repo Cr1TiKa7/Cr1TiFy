@@ -37,6 +37,9 @@ pub const DEFAULT_SCOPES: &[&str] = &[
     "playlist-modify-public",
     "playlist-read-private",
     "playlist-read-collaborative",
+    // Top tracks and artists, and the recently played list, for the statistics page.
+    "user-top-read",
+    "user-read-recently-played",
     // Lets the web player (Web Playback SDK) play audio in a browser window.
     "streaming",
 ];

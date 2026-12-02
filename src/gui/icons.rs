@@ -22,6 +22,9 @@ pub enum Icon {
     Settings,
     User,
     Lyrics,
+    Stats,
+    /// Repeat with a 1 inside: the current track repeats.
+    RepeatOne,
 }
 
 /// Draws `icon` into `rect`. `filled` fills the shapes that have an outline and a solid form.
@@ -68,6 +71,15 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
             solid(&[(0.68, 0.22), (0.68, 0.50), (0.90, 0.36)]);
             line(&[(0.86, 0.38), (0.86, 0.64), (0.30, 0.64)]);
             solid(&[(0.32, 0.50), (0.32, 0.78), (0.10, 0.64)]);
+        }
+        Icon::RepeatOne => {
+            line(&[(0.14, 0.62), (0.14, 0.34), (0.70, 0.34)]);
+            solid(&[(0.68, 0.20), (0.68, 0.48), (0.90, 0.34)]);
+            line(&[(0.86, 0.38), (0.86, 0.66), (0.30, 0.66)]);
+            solid(&[(0.32, 0.52), (0.32, 0.80), (0.10, 0.66)]);
+            // The 1 in the middle, drawn bold.
+            let bold = Stroke::new((side / 8.0).max(1.8), color);
+            painter.add(Shape::line(vec![p(0.43, 0.44), p(0.53, 0.38), p(0.53, 0.62)], bold));
         }
         Icon::Heart => {
             // The classic parametric heart, scaled into the unit square.
@@ -149,6 +161,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
                 let (c, s) = (a.cos(), a.sin());
                 line(&[(0.5 + 0.26 * c, 0.5 + 0.26 * s), (0.5 + 0.38 * c, 0.5 + 0.38 * s)]);
             }
+        }
+        Icon::Stats => {
+            bar(0.17, 0.55, 0.33, 0.84);
+            bar(0.42, 0.30, 0.58, 0.84);
+            bar(0.67, 0.14, 0.83, 0.84);
         }
         Icon::Lyrics => {
             // A microphone: capsule, the arc around it and the stand.

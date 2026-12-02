@@ -40,7 +40,9 @@ impl GuiApp {
         // drag: the system takes over the mouse, so a drag that needs movement first can be
         // lost to a slow first move. That swallows egui's own double click, so a second press
         // shortly after the first one is recognized here and maximizes instead.
-        if resp.hovered() && ctx.input(|i| i.pointer.primary_pressed()) {
+        let field = self.search_field_rect(rect);
+        let on_field = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| field.contains(p));
+        if resp.hovered() && !on_field && ctx.input(|i| i.pointer.primary_pressed()) {
             let now = ctx.input(|i| i.time);
             let key = ui.scope_id().with("titlebar last press");
             let last: Option<f64> = ctx.data(|d| d.get_temp(key));
@@ -62,6 +64,8 @@ impl GuiApp {
             FontId::proportional(12.5),
             text.gamma_multiply(0.85),
         );
+
+        self.draw_search_box(ui, rect);
 
         for (i, button) in [Button::Minimize, Button::Maximize, Button::Close].into_iter().enumerate() {
             let x = rect.right() - (3 - i) as f32 * BUTTON_WIDTH;

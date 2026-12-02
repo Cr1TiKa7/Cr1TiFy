@@ -18,6 +18,7 @@ pub mod error;
 pub mod gui;
 pub mod lyrics;
 pub mod release_radar;
+pub mod stats;
 pub mod models;
 pub mod webplayer;
 pub mod tui;

@@ -37,7 +37,7 @@
 .row.selected  { background: var(--selected); }
 .row.playing   { color: var(--accent); }
 
-.player      { background: #f3f3f3; color: var(--text); height: 96px; }
+.player      { background: #f3f3f3; color: var(--text); height: 76px; }
 .icon        { color: #404040; }
 .icon:hover  { color: #000000; }
 .icon.active { color: var(--accent); }

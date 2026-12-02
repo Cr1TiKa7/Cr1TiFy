@@ -47,6 +47,10 @@ impl GuiApp {
     /// Opens or closes the lyrics page. Opening again retries a failed lookup.
     pub(super) fn toggle_lyrics(&mut self) {
         self.show_lyrics = !self.show_lyrics;
+        self.show_stats = false;
+        if self.show_lyrics {
+            self.show_queue = false;
+        }
         self.lyrics.retain(|_, state| !matches!(state, LyricsState::Failed(_)));
     }
 

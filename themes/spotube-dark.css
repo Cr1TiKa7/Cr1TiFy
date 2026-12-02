@@ -39,7 +39,7 @@
 .row.playing   { color: var(--accent); }
 
 /* The player bar is dark in both Spotube themes. */
-.player      { background: #1b1b1b; color: #ffffff; height: 96px; }
+.player      { background: #1b1b1b; color: #ffffff; height: 80px; }
 .icon        { color: #e0e0e0; }
 .icon:hover  { color: #ffffff; }
 .icon.active { color: #6fd877; }

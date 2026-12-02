@@ -10,9 +10,14 @@
 
 mod audio_name;
 mod eq_view;
+mod home_layout;
+mod home_view;
 mod icons;
 mod lyrics_view;
 mod output_view;
+mod queue_view;
+mod search_view;
+mod stats_view;
 mod titlebar;
 mod update_view;
 pub mod theme;
@@ -43,6 +48,9 @@ use crate::release_radar;
 use icons::Icon;
 use update_view::{UpdateMsg, UpdateState};
 use lyrics_view::{LyricsAnswer, LyricsState};
+use home_layout::HomeLayout;
+use search_view::SearchBox;
+use stats_view::StatsPage;
 use theme::{DEFAULT_THEME, Fill, Layout, ROUND, Theme, ThemeSource};
 
 /// Playback is re-read from Spotify this often.
@@ -219,7 +227,7 @@ pub fn section(tab: Tab) -> Section {
 /// The tabs shown above the content of a section, with their labels.
 pub fn section_tabs(section: Section) -> &'static [(Tab, &'static str)] {
     match section {
-        Section::Home => &[(Tab::Playing, "Now playing"), (Tab::Queue, "Queue")],
+        Section::Home => &[(Tab::Playing, "Now playing")],
         Section::Search => &[],
         Section::Library => &[
             (Tab::Playlists, "Playlists"),
@@ -450,6 +458,22 @@ struct GuiApp {
     show_settings: bool,
     /// The lyrics page is open instead of the normal content.
     show_lyrics: bool,
+    /// The statistics page is open instead of the normal content.
+    show_stats: bool,
+    /// The queue panel at the right edge is open. It and the lyrics exclude each other.
+    show_queue: bool,
+    queue_refresh_at: Option<Instant>,
+    queue_polled: Instant,
+    /// The search field of the title bar and its suggestions.
+    search: SearchBox,
+    stats_page: StatsPage,
+    stats_range: crate::stats::Range,
+    /// The lists of the statistics show all fifty entries instead of ten.
+    stats_all: bool,
+    wrapped_slide: usize,
+    /// The sections of the home page and whether they are being edited.
+    home: HomeLayout,
+    home_edit: bool,
     /// Lyrics by song (see `lyrics_view`).
     lyrics: HashMap<String, LyricsState>,
     lyrics_tx: mpsc::UnboundedSender<LyricsAnswer>,
@@ -523,6 +547,17 @@ impl GuiApp {
             radar_seen: if cfg!(test) { None } else { release_radar::load_seen() },
             show_settings: false,
             show_lyrics: false,
+            show_stats: false,
+            show_queue: false,
+            queue_refresh_at: None,
+            queue_polled: Instant::now(),
+            search: SearchBox::default(),
+            stats_page: StatsPage::Overview,
+            stats_range: crate::stats::Range::Months6,
+            stats_all: false,
+            wrapped_slide: 0,
+            home: if cfg!(test) { HomeLayout::default() } else { HomeLayout::load() },
+            home_edit: false,
             lyrics: HashMap::new(),
             lyrics_tx,
             lyrics_rx,
@@ -651,7 +686,7 @@ impl GuiApp {
                     let before = self.app.current_track().map(|t| t.uri.clone());
                     self.app.apply(other);
                     // The open queue shifts when the track changes.
-                    if self.app.tab == Tab::Queue && self.app.current_track().map(|t| t.uri.clone()) != before {
+                    if (self.app.tab == Tab::Queue || self.show_queue) && self.app.current_track().map(|t| t.uri.clone()) != before {
                         self.run(vec![Action::LoadQueue]);
                     }
                     if let Some(url) = self.app.take_cover_request() {
@@ -807,6 +842,13 @@ impl GuiApp {
             .exact_size(side_w)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.draw_sidebar(ui));
+        if self.show_queue {
+            self.refresh_queue_when_due(&ctx);
+            egui::Panel::right("queue panel")
+                .exact_size(queue_view::PANEL_WIDTH)
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| self.draw_queue_panel(ui));
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.draw_content(ui));
@@ -814,8 +856,8 @@ impl GuiApp {
         self.draw_picker(&ctx);
         self.handle_resize_edges(&ctx);
 
-        if self.show_lyrics && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.show_lyrics = false;
+        if (self.show_lyrics || self.show_stats) && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.close_overlays();
         }
         if !ctx.egui_wants_keyboard_input() {
             let actions = ctx.input(|i| shortcut_actions(&mut self.app, &|key, command| i.key_pressed(key) && i.modifiers.command == command));
@@ -887,34 +929,32 @@ impl GuiApp {
         ui.scope_builder(UiBuilder::new().max_rect(nav), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             let current = section(self.app.tab);
-            let lyrics = self.show_lyrics;
+            let lyrics = self.show_lyrics || self.show_stats;
             let browse = self.sidebar_item(ui, Icon::Home, "Browse", !lyrics && self.app.tab == Tab::Playing);
             if self.radar_due() {
                 let dot = pos2(browse.rect.right() - 24.0, browse.rect.center().y);
                 ui.painter().circle_filled(dot, 4.0, th.color(&["accent"], Color32::GREEN));
             }
             if browse.clicked() {
-                self.show_lyrics = false;
+                self.close_overlays();
                 actions.extend(self.app.switch_tab(Tab::Playing));
-            }
-            if self.sidebar_item(ui, Icon::Search, "Search", !lyrics && current == Section::Search).clicked() {
-                self.show_lyrics = false;
-                actions.extend(self.app.switch_tab(Tab::Search));
             }
             let liked = self.app.tab == Tab::Liked;
             if self.sidebar_item(ui, Icon::Library, "Library", !lyrics && current == Section::Library && !liked).clicked() {
-                self.show_lyrics = false;
+                self.close_overlays();
                 actions.extend(self.app.switch_tab(self.library_tab));
             }
             if self.sidebar_item(ui, Icon::Heart, "Liked Songs", !lyrics && liked).clicked() {
-                self.show_lyrics = false;
+                self.close_overlays();
                 actions.extend(self.app.switch_tab(Tab::Liked));
             }
-            if self.sidebar_item(ui, Icon::Queue, "Queue", !lyrics && self.app.tab == Tab::Queue).clicked() {
-                self.show_lyrics = false;
-                actions.extend(self.app.switch_tab(Tab::Queue));
+            if self.sidebar_item(ui, Icon::Queue, "Queue", self.show_queue).clicked() {
+                self.toggle_queue();
             }
-            if self.sidebar_item(ui, Icon::Lyrics, "Lyrics", lyrics).clicked() {
+            if self.sidebar_item(ui, Icon::Stats, "Stats", self.show_stats).clicked() {
+                self.open_stats();
+            }
+            if self.sidebar_item(ui, Icon::Lyrics, "Lyrics", self.show_lyrics).clicked() {
                 self.toggle_lyrics();
             }
         });
@@ -956,45 +996,43 @@ impl GuiApp {
         let top = Rect::from_min_max(rect.min + vec2(0.0, 18.0), pos2(rect.right(), rect.bottom() - 112.0));
         ui.scope_builder(UiBuilder::new().max_rect(top), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            // Back arrow.
-            let (back, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-            let can_go = self.show_lyrics || self.app.can_go_back();
+            // Back arrow: a small button, so it does not take a whole row.
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+            let back = Rect::from_center_size(pos2(row.left() + 34.0, row.center().y), vec2(26.0, 26.0));
+            let resp = ui.interact(back, ui.scope_id().with("back"), Sense::click());
+            let can_go = self.show_lyrics || self.show_stats || self.app.can_go_back();
+            if resp.hovered() && can_go {
+                ui.painter().rect_filled(back, 13.0, Color32::from_white_alpha(22));
+            }
             let color = th.style(&["icon"], resp.hovered() && can_go).color.unwrap_or(muted);
             let color = if can_go { color } else { color.gamma_multiply(0.4) };
-            icons::paint(
-                ui.painter(),
-                Rect::from_center_size(pos2(back.left() + 34.0, back.center().y), vec2(26.0, 26.0)),
-                Icon::Back,
-                color,
-                false,
-            );
+            icons::paint(ui.painter(), Rect::from_center_size(back.center(), vec2(16.0, 16.0)), Icon::Back, color, false);
             if resp.clicked() {
-                if self.show_lyrics {
-                    self.show_lyrics = false;
+                if self.show_lyrics || self.show_stats {
+                    self.close_overlays();
                 } else {
                     actions.extend(self.app.go_back());
                 }
             }
-            ui.add_space(6.0);
+            ui.add_space(2.0);
 
             let current = section(self.app.tab);
-            let lyrics = self.show_lyrics;
+            let lyrics = self.show_lyrics || self.show_stats;
             if self.sidebar_item(ui, Icon::Home, "Home", !lyrics && current == Section::Home).clicked() {
-                self.show_lyrics = false;
+                self.close_overlays();
                 actions.extend(self.app.switch_tab(Tab::Playing));
-            }
-            if self.sidebar_item(ui, Icon::Search, "Search", !lyrics && current == Section::Search).clicked() {
-                self.show_lyrics = false;
-                actions.extend(self.app.switch_tab(Tab::Search));
             }
             let liked = self.app.tab == Tab::Liked;
             if self.sidebar_item(ui, Icon::Library, "Your Library", !lyrics && current == Section::Library && !liked).clicked() {
-                self.show_lyrics = false;
+                self.close_overlays();
                 actions.extend(self.app.switch_tab(self.library_tab));
             }
             if self.sidebar_item(ui, Icon::Heart, "Liked Songs", !lyrics && liked).clicked() {
-                self.show_lyrics = false;
+                self.close_overlays();
                 actions.extend(self.app.switch_tab(Tab::Liked));
+            }
+            if self.sidebar_item(ui, Icon::Stats, "Stats", self.show_stats).clicked() {
+                self.open_stats();
             }
 
             ui.add_space(10.0);
@@ -1022,7 +1060,7 @@ impl GuiApp {
                 .show(ui, |ui| {
                     for (i, name) in names.iter().enumerate() {
                         if self.sidebar_playlist(ui, name).clicked() {
-                            self.show_lyrics = false;
+                            self.close_overlays();
                             actions.extend(self.open_playlist(i));
                         }
                     }
@@ -1105,14 +1143,18 @@ impl GuiApp {
             self.draw_toast(ui, rect);
             return;
         }
+        if self.show_stats {
+            self.draw_stats(ui, rect);
+            self.draw_toast(ui, rect);
+            return;
+        }
         let inner = rect.shrink2(vec2(st.padding.unwrap_or(28.0), st.padding.unwrap_or(28.0)));
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             if !(self.spotube() && section(self.app.tab) == Section::Home) {
                 self.draw_tab_strip(ui);
             }
             match self.app.tab {
-                Tab::Playing if self.spotube() => self.draw_browse(ui),
-                Tab::Playing => self.draw_home(ui),
+                Tab::Playing => self.draw_home_page(ui),
                 Tab::Search => self.draw_search(ui),
                 Tab::Queue => {
                     self.draw_heading(ui, "Queue", "Up next");
@@ -1254,160 +1296,22 @@ impl GuiApp {
         actions
     }
 
-    /// The home page of the Spotube layout: rows of cards for playlists, albums and artists.
-    fn draw_browse(&mut self, ui: &mut egui::Ui) {
-        let th = self.theme.clone();
-        let text = th.color(&["title"], Color32::WHITE);
-        let muted = th.color(&["muted"], Color32::GRAY);
-        let sections = [
-            (Shelf::Radar, "New releases", radar_cards(&self.app)),
-            (Shelf::Playlists, "Your playlists", playlist_cards(&self.app)),
-            (Shelf::Albums, "Saved albums", album_cards(&self.app)),
-            (Shelf::Artists, "Artists you follow", artist_cards(&self.app)),
-        ];
-        if sections.iter().all(|(_, _, items)| items.is_empty()) {
-            ui.label(rich("Loading...", 14.0, muted));
-            return;
-        }
-        let mut actions = Vec::new();
-        let cols = self.card_columns(ui.available_width());
-        let h = self.card_height();
-        let due = self.radar_due();
-        let accent = th.color(&["accent"], Color32::GREEN);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for (n, (shelf, title, items)) in sections.iter().enumerate() {
-                if items.is_empty() {
-                    continue;
-                }
-                ui.horizontal(|ui| {
-                    ui.label(rich(*title, 22.0, text));
-                    if *shelf == Shelf::Radar && due {
-                        // The Friday reminder, until a release of the radar was opened.
-                        ui.label(rich("NEW", 12.0, accent));
-                    }
-                });
-                ui.add_space(8.0);
-                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-                for (i, card) in items.iter().take(cols).enumerate() {
-                    let rect = self.card_rect(row, i);
-                    // The id has to differ between the rows.
-                    let event = self.card(ui, rect, n * 1000 + i, card, *shelf == Shelf::Artists);
-                    match event {
-                        Some(CardEvent::Open) => match shelf {
-                            Shelf::Playlists => actions.extend(self.open_playlist(i)),
-                            Shelf::Albums => actions.extend(self.open_album(i)),
-                            Shelf::Radar => actions.extend(self.open_radar_album(i)),
-                            Shelf::Artists => actions.push(Action::Play(PlayTarget::Context(card.uri.clone()))),
-                        },
-                        Some(CardEvent::Play) => actions.push(Action::Play(PlayTarget::Context(card.uri.clone()))),
-                        None => {}
-                    }
-                    if *shelf == Shelf::Radar && event.is_some() {
-                        self.mark_radar_seen();
-                    }
-                }
-                ui.add_space(18.0);
-            }
-        });
-        self.run(actions);
-    }
-
-    /// The page behind the Home entry: what plays now and the user's playlists.
-    fn draw_home(&mut self, ui: &mut egui::Ui) {
-        let th = self.theme.clone();
-        let title_st = th.style(&["title"], false);
-        let sub_st = th.style(&["subtitle"], false);
-        let text = th.color(&["body"], Color32::WHITE);
-        let muted = th.color(&["muted"], Color32::GRAY);
-        let mut actions = Vec::new();
-
-        match self.app.current_track().cloned() {
-            None => {
-                self.draw_heading(ui, "Nothing is playing", "Start a track on any device, or pick something from your library.");
-            }
-            Some(track) => {
-                ui.horizontal_top(|ui| {
-                    let size = 220.0;
-                    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-                    match &self.texture {
-                        Some((_, tex)) => {
-                            egui::Image::new(tex)
-                                .corner_radius(corner(6.0, rect))
-                                .fit_to_exact_size(rect.size())
-                                .paint_at(ui, rect);
-                        }
-                        None => {
-                    ui.painter().rect_filled(rect, 6.0, Color32::from_white_alpha(14));
-                }
-                    }
-                    ui.add_space(14.0);
-                    ui.vertical(|ui| {
-                        ui.label(rich("NOW PLAYING", 11.0, muted));
-                        ui.label(rich(&track.name, title_st.font_size.unwrap_or(30.0), title_st.color.unwrap_or(text)));
-                        ui.label(rich(track.artist_names(), sub_st.font_size.unwrap_or(15.0) + 2.0, text));
-                        if let Some(album) = &track.album {
-                            ui.label(rich(&album.name, sub_st.font_size.unwrap_or(15.0), muted));
-                        }
-                        if let Some(d) = self.app.playback.as_ref().and_then(|p| p.device.as_ref()) {
-                            ui.label(rich(format!("on {} ({})", d.name, d.kind), 13.0, muted));
-                        }
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            let liked = self.app.is_current_liked();
-                            if ui.button(if liked { "Unlike" } else { "Like" }).clicked() {
-                                actions.extend(self.app.toggle_like_current());
-                            }
-                            if ui.button("Add to queue").clicked() {
-                                actions.extend(self.app.queue_current());
-                            }
-                        });
-                    });
-                });
-            }
-        }
-
-        if !self.app.playlists.is_empty() {
-            ui.add_space(22.0);
-            ui.label(rich("Your playlists", 22.0, title_st.color.unwrap_or(text)));
-            ui.add_space(8.0);
-            let items = playlist_cards(&self.app);
-            let cols = self.card_columns(ui.available_width());
-            let h = self.card_height();
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-            for (i, card) in items.iter().take(cols).enumerate() {
-                let rect = self.card_rect(row, i);
-                if let Some(ev) = self.card(ui, rect, i, card, false) {
-                    match ev {
-                        CardEvent::Open => actions.extend(self.open_playlist(i)),
-                        CardEvent::Play => actions.push(Action::Play(PlayTarget::Context(card.uri.clone()))),
-                    }
-                }
-            }
-        }
-        self.run(actions);
-    }
-
+    /// The results page. The search field itself is in the title bar.
     fn draw_search(&mut self, ui: &mut egui::Ui) {
-        let th = self.theme.clone();
-        let mut actions = Vec::new();
-        ui.add_space(4.0);
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut self.app.search_input)
-                .hint_text("What do you want to listen to?")
-                .font(FontId::proportional(16.0))
-                .margin(vec2(18.0, 11.0))
-                .desired_width(520.0_f32.min(ui.available_width())),
-        );
-        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            actions.extend(self.app.submit_search());
-        }
-        ui.add_space(16.0);
+        let muted = self.theme.color(&["muted"], Color32::GRAY);
+        let query = self.app.search_input.trim().to_owned();
         if self.app.search_results.is_empty() {
-            ui.label(rich("Search for tracks, then double-click one to play it.", 14.0, th.color(&["muted"], Color32::GRAY)));
+            self.draw_heading(ui, "Search", "");
+            let hint = if query.is_empty() {
+                "Type in the field at the top, Ctrl+K jumps there. Enter shows all results."
+            } else {
+                "Press Enter in the search field to see the results."
+            };
+            ui.label(rich(hint, 14.0, muted));
         } else {
+            self.draw_heading(ui, "Search results", &format!("Songs for \"{query}\", double-click one to play it"));
             self.draw_tracks(ui);
         }
-        self.run(actions);
     }
 
     /// The header of an opened playlist or album.
@@ -1767,7 +1671,7 @@ impl GuiApp {
         // cover line up whether one or two lines of text are shown.
         let area = ui.max_rect();
         let mid = area.center().y;
-        let cover = Rect::from_center_size(pos2(area.left() + 30.0, mid), vec2(60.0, 60.0));
+        let cover = Rect::from_center_size(pos2(area.left() + 28.0, mid), vec2(56.0, 56.0));
         match &self.texture {
             Some((_, tex)) => {
                 egui::Image::new(tex).corner_radius(corner(4.0, cover)).fit_to_exact_size(cover.size()).paint_at(ui, cover);
@@ -1780,8 +1684,8 @@ impl GuiApp {
             Some(t) => (t.name.clone(), t.artist_names()),
             None => ("Nothing is playing".into(), String::new()),
         };
-        let text_x = area.left() + 72.0;
-        let max_w = (area.width() - 72.0 - 44.0).clamp(40.0, 210.0);
+        let text_x = area.left() + 68.0;
+        let max_w = (area.width() - 68.0 - 44.0).clamp(40.0, 210.0);
         let name_galley = ui.painter().layout_no_wrap(name, FontId::proportional(14.0), text);
         let name_w = name_galley.size().x.min(max_w);
         let clip = Rect::from_min_size(pos2(text_x, mid - 40.0), vec2(max_w, 80.0));
@@ -1810,12 +1714,13 @@ impl GuiApp {
         let playing = self.app.is_playing();
         let shuffle = self.app.playback.as_ref().and_then(|p| p.shuffle_state).unwrap_or(false);
         let repeat_on = self.app.playback.as_ref().and_then(|p| p.repeat_state.as_deref()).is_some_and(|r| r != "off");
+        let repeat_one = self.app.playback.as_ref().and_then(|p| p.repeat_state.as_deref()) == Some("track");
 
         let area = ui.max_rect();
         let line = icon_line(area);
         // Two rows with fixed positions: the controls on the icon line, the position below.
         let controls = Rect::from_center_size(pos2(area.center().x, line), vec2(area.width(), 40.0));
-        let position = Rect::from_center_size(pos2(area.center().x, line + 33.0), vec2(area.width().min(560.0), 18.0));
+        let position = Rect::from_center_size(pos2(area.center().x, line + 28.0), vec2(area.width().min(560.0), 18.0));
         let centered = egui::Layout::left_to_right(Align::Center);
 
         // Four icons of 30, a 40 px play button and four gaps of 8.
@@ -1824,7 +1729,7 @@ impl GuiApp {
         ui.scope_builder(UiBuilder::new().max_rect(controls).layout(centered), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if self.icon_button(ui, Icon::Shuffle, 22.0, shuffle).clicked() {
-                actions.extend(self.app.toggle_shuffle());
+                actions.extend(self.toggle_shuffle_and_refresh());
             }
             if self.icon_button(ui, Icon::Prev, 20.0, false).clicked() {
                 actions.push(Action::Previous);
@@ -1853,8 +1758,8 @@ impl GuiApp {
             if self.icon_button(ui, Icon::Next, 20.0, false).clicked() {
                 actions.push(Action::Next);
             }
-            if self.icon_button(ui, Icon::Repeat, 22.0, repeat_on).clicked() {
-                actions.extend(self.app.cycle_repeat());
+            if self.icon_button(ui, if repeat_one { Icon::RepeatOne } else { Icon::Repeat }, 22.0, repeat_on).clicked() {
+                actions.extend(self.cycle_repeat_and_refresh());
             }
         });
 
@@ -1883,6 +1788,7 @@ impl GuiApp {
         let playing = self.app.is_playing();
         let shuffle = self.app.playback.as_ref().and_then(|p| p.shuffle_state).unwrap_or(false);
         let repeat_on = self.app.playback.as_ref().and_then(|p| p.repeat_state.as_deref()).is_some_and(|r| r != "off");
+        let repeat_one = self.app.playback.as_ref().and_then(|p| p.repeat_state.as_deref()) == Some("track");
         let area = ui.max_rect();
         let mid = area.center().y;
         let centered = egui::Layout::left_to_right(Align::Center);
@@ -1891,7 +1797,7 @@ impl GuiApp {
         let duration = self.app.current_track().map_or(0, |t| t.duration_ms);
         let pos = self.app.progress_ms();
         let muted = th.color(&["muted"], Color32::GRAY);
-        let slider_row = Rect::from_center_size(pos2(area.center().x, mid - 22.0), vec2(width, 18.0));
+        let slider_row = Rect::from_center_size(pos2(area.center().x, mid - 20.0), vec2(width, 18.0));
         ui.scope_builder(UiBuilder::new().max_rect(slider_row).layout(centered), |ui| {
             if let Some(v) = self.slider(ui, pos as f64, duration as f64, width)
                 && duration > 0
@@ -1901,16 +1807,16 @@ impl GuiApp {
         });
         let times = FontId::proportional(11.0);
         let painter = ui.painter();
-        painter.text(pos2(slider_row.left(), mid - 6.0), Align2::LEFT_CENTER, format_duration(pos), times.clone(), muted);
-        painter.text(pos2(slider_row.right(), mid - 6.0), Align2::RIGHT_CENTER, format_duration(duration), times, muted);
+        painter.text(pos2(slider_row.left(), mid - 5.0), Align2::LEFT_CENTER, format_duration(pos), times.clone(), muted);
+        painter.text(pos2(slider_row.right(), mid - 5.0), Align2::RIGHT_CENTER, format_duration(duration), times, muted);
 
         // Four icons of 30, the play icon of 40 and four gaps of 10.
         let total = 4.0 * 30.0 + 40.0 + 4.0 * 10.0;
-        let controls = Rect::from_center_size(pos2(area.center().x, mid + 20.0), vec2(total, 40.0));
+        let controls = Rect::from_center_size(pos2(area.center().x, mid + 19.0), vec2(total, 40.0));
         ui.scope_builder(UiBuilder::new().max_rect(controls).layout(centered), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             if self.icon_button(ui, Icon::Shuffle, 22.0, shuffle).clicked() {
-                actions.extend(self.app.toggle_shuffle());
+                actions.extend(self.toggle_shuffle_and_refresh());
             }
             if self.icon_button(ui, Icon::Prev, 20.0, false).clicked() {
                 actions.push(Action::Previous);
@@ -1921,8 +1827,8 @@ impl GuiApp {
             if self.icon_button(ui, Icon::Next, 20.0, false).clicked() {
                 actions.push(Action::Next);
             }
-            if self.icon_button(ui, Icon::Repeat, 22.0, repeat_on).clicked() {
-                actions.extend(self.app.cycle_repeat());
+            if self.icon_button(ui, if repeat_one { Icon::RepeatOne } else { Icon::Repeat }, 22.0, repeat_on).clicked() {
+                actions.extend(self.cycle_repeat_and_refresh());
             }
         });
         self.run(actions);
@@ -1938,8 +1844,8 @@ impl GuiApp {
         let icons = if self.app.current_track().is_some() { 4.0 } else { 3.0 };
         let span = icons * ICON_CELL + (icons - 1.0) * ICON_GAP - 2.0 * ICON_MARGIN;
         let top = Rect::from_min_max(
-            pos2(area.left(), mid - 22.0 - 9.0),
-            pos2(area.right() - ICON_MARGIN, mid - 22.0 + 9.0),
+            pos2(area.left(), mid - 20.0 - 9.0),
+            pos2(area.right() - ICON_MARGIN, mid - 20.0 + 9.0),
         );
         ui.scope_builder(UiBuilder::new().max_rect(top).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
             if let Some(vol) = self.app.volume()
@@ -1948,7 +1854,7 @@ impl GuiApp {
                 actions.extend(self.app.set_volume_to(v as u8));
             }
         });
-        let row = Rect::from_center_size(pos2(area.center().x, mid + 20.0), vec2(area.width(), 30.0));
+        let row = Rect::from_center_size(pos2(area.center().x, mid + 19.0), vec2(area.width(), 30.0));
         ui.scope_builder(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = ICON_GAP;
             if self.app.current_track().is_some() {
@@ -1964,9 +1870,8 @@ impl GuiApp {
             if self.icon_button(ui, Icon::Lyrics, 20.0, self.show_lyrics).clicked() {
                 self.toggle_lyrics();
             }
-            if self.icon_button(ui, Icon::Queue, 20.0, !self.show_lyrics && self.app.tab == Tab::Queue).clicked() {
-                self.show_lyrics = false;
-                actions.extend(self.app.switch_tab(Tab::Queue));
+            if self.icon_button(ui, Icon::Queue, 20.0, self.show_queue).clicked() {
+                self.toggle_queue();
             }
         });
         self.run(actions);
@@ -1975,7 +1880,8 @@ impl GuiApp {
     fn player_right(&mut self, ui: &mut egui::Ui) {
         let mut actions = Vec::new();
         let area = ui.max_rect();
-        let row = Rect::from_center_size(pos2(area.center().x, icon_line(area)), vec2(area.width(), 30.0));
+        // The icons sit in the middle of the bar, not on the line of the controls.
+        let row = Rect::from_center_size(pos2(area.center().x, area.center().y), vec2(area.width(), 30.0));
         ui.scope_builder(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(vol) = self.app.volume() {
@@ -1990,9 +1896,8 @@ impl GuiApp {
             if self.icon_button(ui, Icon::Lyrics, 20.0, self.show_lyrics).clicked() {
                 self.toggle_lyrics();
             }
-            if self.icon_button(ui, Icon::Queue, 20.0, !self.show_lyrics && self.app.tab == Tab::Queue).clicked() {
-                self.show_lyrics = false;
-                actions.extend(self.app.switch_tab(Tab::Queue));
+            if self.icon_button(ui, Icon::Queue, 20.0, self.show_queue).clicked() {
+                self.toggle_queue();
             }
         });
         self.run(actions);
@@ -2166,15 +2071,6 @@ fn shortcut_actions(app: &mut App, pressed: &dyn Fn(egui::Key, bool) -> bool) ->
 /// Width of the number column of a track row, where the hover play icon sits.
 const TRACK_PLAY_ZONE: f32 = 52.0;
 
-/// The rows of the Spotube home page.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Shelf {
-    Radar,
-    Playlists,
-    Albums,
-    Artists,
-}
-
 /// Icon buttons in the player bar: 20px glyph, 4px unpainted margin on each side, 6px gap.
 const ICON_MARGIN: f32 = 4.0;
 const ICON_CELL: f32 = 20.0 + 2.0 * ICON_MARGIN;
@@ -2188,10 +2084,10 @@ fn divider(ui: &mut egui::Ui) {
     ui.painter().hline(rect.left() + 16.0..=rect.right() - 16.0, rect.center().y, Stroke::new(1.0, Color32::from_white_alpha(22)));
 }
 
-/// The horizontal line all icons of the player bar sit on: a little above the bar's middle,
-/// because the position slider takes the space below the controls.
+/// The horizontal line the controls of the player bar sit on: a little above the bar's
+/// middle, because the position slider takes the space below them.
 fn icon_line(bar: Rect) -> f32 {
-    bar.center().y - 10.0
+    bar.center().y - 9.0
 }
 
 fn build_player_view(frame: &eframe::Frame, url: &str) -> std::result::Result<wry::WebView, String> {
@@ -2294,8 +2190,9 @@ mod tests {
         for tab in [Tab::Playlists, Tab::Albums, Tab::Liked, Tab::Artists] {
             assert_eq!(section(tab), Section::Library);
         }
-        // Every tab can be reached from the strip of its section, except the search tab.
-        for tab in Tab::ALL.into_iter().filter(|t| *t != Tab::Search) {
+        // Every tab can be reached from the strip of its section, except the search tab (the
+        // field in the title bar) and the queue (a panel at the right edge).
+        for tab in Tab::ALL.into_iter().filter(|t| !matches!(t, Tab::Search | Tab::Queue)) {
             assert!(section_tabs(section(tab)).iter().any(|(t, _)| *t == tab), "{tab:?}");
         }
         assert!(section_tabs(Section::Search).is_empty());
@@ -2623,6 +2520,97 @@ mod tests {
                 frame(&mut gui, &ctx);
             }
         }
+    }
+
+    fn sample_stats() -> crate::stats::Stats {
+        use crate::stats::{Played, RangeStats, Stats};
+        let artist = |i: usize| serde_json::from_value(serde_json::json!({
+            "name": format!("Artist {i}"), "uri": format!("spotify:artist:{i}"), "genres": ["metal", "rock"]
+        })).unwrap();
+        let track = |i: usize| serde_json::from_value(serde_json::json!({
+            "name": format!("Song {i}"), "uri": format!("spotify:track:{i}"), "duration_ms": 200_000,
+            "popularity": 40 + i, "artists": [{"name": "Artist 1"}], "album": {"name": "A", "release_date": "2019-05-01"}
+        })).unwrap();
+        let range = RangeStats { tracks: (0..12).map(track).collect(), artists: (0..12).map(artist).collect() };
+        Stats { ranges: [range.clone(), range.clone(), range], recent: vec![Played { track: track(1), played_at: "2026-12-02T10:00:00Z".into() }] }
+    }
+
+    #[tokio::test]
+    async fn the_statistics_page_draws_every_page_and_range_and_every_state() {
+        use crate::tui::app::StatsState;
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        for state in [StatsState::Idle, StatsState::Loading, StatsState::Denied, StatsState::Failed("boom".into())] {
+            gui.show_stats = true;
+            gui.app.stats = state;
+            frame(&mut gui, &ctx);
+        }
+        gui.app.apply(Msg::Stats(Arc::new(sample_stats())));
+        for page in [stats_view::StatsPage::Overview, stats_view::StatsPage::Wrapped] {
+            for range in crate::stats::Range::ALL {
+                gui.stats_page = page;
+                gui.stats_range = range;
+                gui.stats_all = false;
+                for slide in 0..9 {
+                    gui.wrapped_slide = slide;
+                    frame(&mut gui, &ctx);
+                }
+            }
+        }
+        gui.stats_all = true;
+        gui.stats_page = stats_view::StatsPage::Overview;
+        frame(&mut gui, &ctx);
+        // No data at all is a note, not a crash.
+        gui.app.apply(Msg::Stats(Arc::new(crate::stats::Stats::default())));
+        frame(&mut gui, &ctx);
+        for theme in 0..gui.sources.len() {
+            gui.set_theme(theme);
+            frame(&mut gui, &ctx);
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_the_statistics_loads_them_once_and_closes_the_lyrics() {
+        use crate::tui::app::StatsState;
+        let mut gui = gui();
+        gui.show_lyrics = true;
+        gui.open_stats();
+        assert!(gui.show_stats && !gui.show_lyrics);
+        assert!(matches!(gui.app.stats, StatsState::Loading));
+        gui.toggle_lyrics();
+        assert!(gui.show_lyrics && !gui.show_stats);
+        gui.close_overlays();
+        assert!(!gui.show_lyrics && !gui.show_stats);
+    }
+
+    #[tokio::test]
+    async fn the_home_page_can_be_edited_and_draws_in_every_theme() {
+        use home_layout::HomeItem;
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        gui.app.tab = Tab::Playing;
+        gui.app.apply(Msg::Stats(Arc::new(sample_stats())));
+        for index in 0..gui.sources.len() {
+            gui.set_theme(index);
+            for edit in [false, true] {
+                gui.home_edit = edit;
+                gui.home = HomeLayout::default();
+                gui.home.toggle(5);
+                gui.home.toggle(6);
+                frame(&mut gui, &ctx);
+                frame(&mut gui, &ctx);
+            }
+        }
+        // The statistics sections are asked for when they are shown and nothing is loaded.
+        let mut gui = self::gui();
+        gui.home = HomeLayout::default();
+        gui.home.toggle(5);
+        gui.app.tab = Tab::Playing;
+        frame(&mut gui, &ctx);
+        assert!(matches!(gui.app.stats, crate::tui::app::StatsState::Loading));
+        assert!(gui.home.shows(HomeItem::TopArtists));
     }
 
     #[tokio::test]

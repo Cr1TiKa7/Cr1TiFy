@@ -100,7 +100,7 @@ cargo build --release --features gui
 
 Notices ("Built-in player ready", errors) appear as a small pill above the player bar and fade out after a few seconds; a click dismisses them.
 
-A native window built with egui, laid out like the Spotify desktop client: a sidebar (Home, Search, Your Library, your playlists, settings, your name), tabs and a grid of cover cards in the middle, a player bar at the bottom. It shares its state and API calls with the terminal UI. The `gui` feature is optional so that the CLI and the terminal UI stay quick to build. Install it with `cargo install --path . --features gui`.
+A native window built with egui, laid out like the Spotify desktop client: a search field in the title bar, a sidebar (Home, Your Library, Liked Songs, Queue, Stats, Lyrics, your playlists, settings, your name), tabs and a grid of cover cards in the middle, a player bar at the bottom. It shares its state and API calls with the terminal UI. The `gui` feature is optional so that the CLI and the terminal UI stay quick to build. Install it with `cargo install --path . --features gui`.
 
 The window has its own title bar (minimize, maximize, close, drag to move, double-click to maximize, resize at the edges) instead of the system frame.
 
@@ -129,6 +129,18 @@ The microphone button in the player bar (and "Lyrics" in the sidebar of the Spot
 ### Accent color
 
 Settings has an accent color: a few colors, any color through the picker, or "Theme color" for the one the theme brings. It is dodger blue by default and replaces the accent of every theme (`gui-accent.txt` in `%APPDATA%\cr1tify`). Themes can use `--accent-hover`, `--accent-soft` (see-through, for backgrounds), `--accent-ink` (colored text) and `--on-accent` (readable text on the accent) next to `--accent`; they only get values when an accent is chosen, so give them a fallback: `color: var(--on-accent, #ffffff)`.
+
+### Search
+
+The search field sits in the title bar and is always there, like in Spotify (`Ctrl+K` jumps into it). While you type, a list drops down with artists, songs, albums and playlists that fit; click one to open it (a song plays, an artist or playlist starts, an album opens), use the arrow keys and Enter, or press Enter on the text to see all song results on the results page. `Esc` closes the list.
+
+### Home, queue and statistics
+
+"Edit home" on the home page lets you move the sections (new releases, playlists, albums, artists, top artists, top tracks) up and down and hide the ones you do not need; the choice is kept in `home-layout.txt` in the config directory. The top sections are off by default.
+
+The Queue entry (or the queue icon in the player bar) opens a panel at the right edge with the song that plays and what comes next. It follows shuffle and repeat changes. Only one right panel is open at a time, so it closes the lyrics and the other way round. The repeat button has three states: off, all (highlighted) and one song (highlighted with a 1).
+
+Stats shows the numbers behind your taste: top tracks and artists for the last 4 weeks, 6 months and all time, your favorite genres and decades, how mainstream your favorites are and a short "type". The Wrapped page turns that into slides. Spotify's own Wrapped has no API, so this one is built from the same data it is made of (`/me/top/...` and `/me/player/recently-played`), and a button opens the official one in the browser. These endpoints need two permissions that older logins do not have; the page shows "Allow access" and logs in again once.
 
 ### Audio output
 

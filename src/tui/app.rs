@@ -7,8 +7,9 @@ use std::time::Instant;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::models::{
-    Album, Artist, Device, PlayTarget, PlaybackState, Playlist, Queue, RepeatMode, Track,
+    Album, Artist, Device, PlayTarget, PlaybackState, Playlist, Queue, RepeatMode, SearchResults, Track,
 };
+use crate::stats::Stats;
 
 const SEEK_STEP_MS: u64 = 10_000;
 const VOLUME_STEP: i16 = 5;
@@ -100,11 +101,17 @@ pub enum Action {
     LoadQueue,
     /// Looks up the newest releases of the followed artists.
     LoadRadar,
+    /// Loads the listening statistics (top tracks and artists, recently played).
+    LoadStats,
+    /// Logs in again in the browser for the permissions the statistics need, then loads them.
+    GrantStats,
     /// Loads the display name of the logged in user.
     LoadMe,
     /// Asks whether the track with this URI is in the Liked Songs.
     CheckLiked(String),
     Search(String),
+    /// Looks up suggestions for a half typed search (artists, songs, albums, playlists).
+    Suggest(String),
     AddToQueue(String),
     Like(String),
     Unlike(String),
@@ -156,6 +163,10 @@ pub enum Msg {
     Queue(Queue),
     /// The newest releases of the followed artists, newest first.
     Radar(Vec<Album>),
+    Stats(std::sync::Arc<Stats>),
+    /// The statistics need a permission the login does not have yet.
+    StatsDenied,
+    StatsFailed(String),
     /// The display name of the logged in user.
     Me(String),
     /// Whether the track with this URI is in the Liked Songs.
@@ -163,6 +174,8 @@ pub enum Msg {
     /// A small image for a list entry, loaded by the window. `None` if it failed.
     Thumb { url: String, image: Option<image::RgbImage> },
     SearchResults(Vec<Track>),
+    /// Suggestions for the text `query` of the search box.
+    Suggestions { query: String, results: Box<SearchResults> },
     /// The list of playback devices; opens the device picker.
     Devices(Vec<Device>),
     /// The result of loading the cover at `url`; `None` if the download or decoding failed.
@@ -221,6 +234,18 @@ pub struct Status {
 /// How many tabs the back button remembers.
 const BACK_DEPTH: usize = 20;
 
+/// Where the statistics stand.
+#[derive(Debug, Clone, Default)]
+pub enum StatsState {
+    #[default]
+    Idle,
+    Loading,
+    Ready(std::sync::Arc<Stats>),
+    /// The login lacks the permission (scope) for them.
+    Denied,
+    Failed(String),
+}
+
 pub struct App {
     pub tab: Tab,
     /// The tabs left behind, newest last, for the back button.
@@ -245,7 +270,10 @@ pub struct App {
     pub queue: Option<Queue>,
     /// New releases of the followed artists, for the home page.
     pub radar: Vec<Album>,
+    pub stats: StatsState,
     pub search_input: String,
+    /// The newest suggestions and the text they were asked for.
+    pub suggestions: Option<(String, SearchResults)>,
     pub search_editing: bool,
     pub search_results: Vec<Track>,
     pub selected: [usize; Tab::ALL.len()],
@@ -292,7 +320,9 @@ impl App {
             loading_more: false,
             queue: None,
             radar: Vec::new(),
+            stats: StatsState::Idle,
             search_input: String::new(),
+            suggestions: None,
             search_editing: false,
             search_results: Vec::new(),
             selected: [0; Tab::ALL.len()],
@@ -1012,6 +1042,9 @@ impl App {
             }
             Msg::Queue(q) => self.queue = Some(q),
             Msg::Radar(albums) => self.radar = albums,
+            Msg::Stats(stats) => self.stats = StatsState::Ready(stats),
+            Msg::StatsDenied => self.stats = StatsState::Denied,
+            Msg::StatsFailed(e) => self.stats = StatsState::Failed(e),
             Msg::Me(name) => self.user_name = Some(name),
             Msg::LikedState { uri, liked } => {
                 // Only the answer for the track that is playing now counts.
@@ -1021,6 +1054,7 @@ impl App {
             }
             // Only the window uses thumbnails, it takes them before they get here.
             Msg::Thumb { .. } => {}
+            Msg::Suggestions { query, results } => self.suggestions = Some((query, *results)),
             Msg::SearchResults(tracks) => {
                 self.search_results = tracks;
                 self.selected[Tab::Search.index()] = 0;
@@ -1065,6 +1099,7 @@ pub mod tests_support {
             explicit: false,
             artists: Vec::new(),
             album: None,
+            popularity: None,
         }
     }
 

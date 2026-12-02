@@ -18,8 +18,9 @@ use tokio::{sync::mpsc, time};
 
 use crate::{
     client::Client,
-    error::Result,
+    error::{Error, Result},
     models::{Album, SearchType, Track},
+    stats::{Range, RangeStats, Stats},
 };
 use app::{Action, App, Msg, Tab};
 
@@ -158,6 +159,28 @@ async fn load_radar(client: &Client) -> Result<Vec<Album>> {
     Ok(crate::release_radar::recent(albums, crate::release_radar::today()))
 }
 
+/// The top items of all three time ranges and the recently played tracks. Fails with a 403
+/// when the login does not have the permissions for them yet.
+async fn load_stats(client: &Client) -> Result<Stats> {
+    let mut stats = Stats::default();
+    for range in Range::ALL {
+        let tracks = client.top_tracks(range.api(), 50).await?.items;
+        let artists = client.top_artists(range.api(), 50).await?.items;
+        stats.ranges[range.index()] = RangeStats { tracks, artists };
+    }
+    // The list of recent plays is a bonus, the page works without it.
+    stats.recent = client.recently_played(50).await.unwrap_or_default();
+    Ok(stats)
+}
+
+fn stats_message(result: Result<Stats>) -> Msg {
+    match result {
+        Ok(stats) => Msg::Stats(std::sync::Arc::new(stats)),
+        Err(Error::Api { status: 403, .. }) => Msg::StatsDenied,
+        Err(e) => Msg::StatsFailed(short_error(&e)),
+    }
+}
+
 /// Performs one action. Loads return the data as a message, commands return nothing.
 async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
     match action {
@@ -245,6 +268,15 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
         }
         Action::LoadQueue => return Ok(Some(Msg::Queue(client.queue().await?))),
         Action::LoadRadar => return Ok(Some(Msg::Radar(load_radar(client).await?))),
+        Action::LoadStats => return Ok(Some(stats_message(load_stats(client).await))),
+        Action::GrantStats => {
+            client
+                .relogin(|url| {
+                    let _ = webbrowser::open(url);
+                })
+                .await?;
+            return Ok(Some(stats_message(load_stats(client).await)));
+        }
         Action::CheckLiked(uri) => {
             let liked = client.in_library(std::slice::from_ref(&uri)).await?.first().copied().unwrap_or(false);
             return Ok(Some(Msg::LikedState { uri, liked }));
@@ -252,6 +284,15 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
         Action::LoadMe => {
             let me = client.me().await?;
             return Ok(Some(Msg::Me(me.display_name.unwrap_or(me.id))));
+        }
+        Action::Suggest(query) => {
+            // Typing asks often and a miss costs nothing, so a failure is not shown.
+            let types = [SearchType::Artist, SearchType::Track, SearchType::Album, SearchType::Playlist];
+            return Ok(client
+                .search(&query, &types, 4)
+                .await
+                .ok()
+                .map(|results| Msg::Suggestions { query, results: Box::new(results) }));
         }
         Action::Search(query) => {
             let res = client.search(&query, &[SearchType::Track], 10).await?;
