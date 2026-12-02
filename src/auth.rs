@@ -37,6 +37,8 @@ pub const DEFAULT_SCOPES: &[&str] = &[
     "playlist-modify-public",
     "playlist-read-private",
     "playlist-read-collaborative",
+    // Lets the web player (Web Playback SDK) play audio in a browser window.
+    "streaming",
 ];
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);

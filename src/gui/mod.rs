@@ -58,7 +58,7 @@ const CARD_GAP: f32 = 12.0;
 /// Opens the window and blocks until it is closed. Needs a running tokio runtime
 /// entered on this thread, because the API calls are spawned on it. `theme` is the name
 /// of a theme or the path of a `.css` file; without it the last choice is used.
-/// `built_in_player` starts the audio player (see [`crate::player`]) so the app works
+/// `built_in_player` starts the audio player (see [`crate::webplayer`]) so the app works
 /// without the official Spotify app.
 pub fn run(client: Client, theme: Option<&str>, built_in_player: bool) -> Result<()> {
     let mut sources = theme::available(theme::user_dir().as_deref());
@@ -373,6 +373,10 @@ struct GuiApp {
     /// The library tab the sidebar entry leads back to.
     library_tab: Tab,
     show_settings: bool,
+    /// The page URL of the built-in player, once its server listens.
+    player_url: Option<std::sync::mpsc::Receiver<String>>,
+    /// The hidden web view that plays the audio. Must live as long as the window.
+    player_view: Option<wry::WebView>,
 }
 
 impl GuiApp {
@@ -404,19 +408,35 @@ impl GuiApp {
             theme_dirty: true,
             library_tab: Tab::Playlists,
             show_settings: false,
+            player_url: None,
+            player_view: None,
         };
         tui::spawn_playback_poll(this.client.clone(), this.tx.clone(), Duration::ZERO);
         this.run(vec![Action::LoadMe, Action::LoadPlaylists]);
         if built_in_player {
             let tx = this.tx.clone();
-            crate::player::spawn(this.client.clone(), move |notice| {
+            this.player_url = Some(crate::webplayer::spawn(this.client.clone(), move |notice| {
                 let _ = tx.send(match notice {
-                    crate::player::Notice::Info(text) => Msg::Notice(text),
-                    crate::player::Notice::Error(text) => Msg::Error(text),
+                    crate::webplayer::Notice::Info(text) => Msg::Notice(text),
+                    crate::webplayer::Notice::Error(text) => Msg::Error(text),
                 });
-            });
+            }));
         }
         this
+    }
+
+    /// Creates the hidden web view for the built-in player once its server is up. It is a
+    /// 1x1 pixel child of the window, so there is no second window to look at.
+    fn start_player_view(&mut self, frame: &eframe::Frame) {
+        let Some(rx) = &self.player_url else { return };
+        let Ok(url) = rx.try_recv() else { return };
+        self.player_url = None;
+        match build_player_view(frame, &url) {
+            Ok(view) => self.player_view = Some(view),
+            Err(e) => {
+                let _ = self.tx.send(Msg::Error(format!("Built-in player: {e}")));
+            }
+        }
     }
 
     fn run(&mut self, actions: Vec<Action>) {
@@ -1513,6 +1533,27 @@ impl GuiApp {
 }
 
 /// Downloads and decodes a card image in the background. A failure is reported as `image: None`.
+fn build_player_view(frame: &eframe::Frame, url: &str) -> std::result::Result<wry::WebView, String> {
+    use wry::{WebViewBuilder, dpi::{LogicalPosition, LogicalSize}, WebContext};
+    #[cfg(windows)]
+    use wry::WebViewBuilderExtWindows;
+    let data_dir = dirs::config_dir().map(|d| d.join("cr1tify").join("webplayer-profile"));
+    // The context must outlive the view; one per process is enough.
+    let context = Box::leak(Box::new(WebContext::new(data_dir)));
+    let builder = WebViewBuilder::new_with_web_context(context)
+        .with_url(url)
+        .with_bounds(wry::Rect {
+            position: LogicalPosition::new(0, 0).into(),
+            size: LogicalSize::new(1, 1).into(),
+        });
+    // Without this the browser engine refuses to start audio without a click.
+    #[cfg(windows)]
+    let builder = builder.with_additional_browser_args(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required",
+    );
+    builder.build_as_child(frame).map_err(|e| e.to_string())
+}
+
 fn spawn_thumb_load(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, url: String) {
     tokio::spawn(async move {
         let image = match client.download_image(&url).await {
@@ -1527,7 +1568,8 @@ fn spawn_thumb_load(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, url: St
 }
 
 impl eframe::App for GuiApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.start_player_view(frame);
         self.draw(ui);
     }
 }

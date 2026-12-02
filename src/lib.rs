@@ -16,8 +16,7 @@ pub mod error;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod models;
-#[cfg(feature = "player")]
-pub mod player;
+pub mod webplayer;
 pub mod tui;
 
 pub use auth::{Session, SessionStore};

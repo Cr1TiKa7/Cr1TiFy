@@ -72,6 +72,11 @@ impl Client {
         *self.fallback_device.lock().unwrap_or_else(|e| e.into_inner()) = device_id;
     }
 
+    /// Whether a fallback device is set (the built-in player is up).
+    pub fn has_fallback_device(&self) -> bool {
+        self.fallback_device().is_some()
+    }
+
     fn fallback_device(&self) -> Option<String> {
         self.fallback_device.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -88,6 +93,12 @@ impl Client {
         self.api_base = api_base.into();
         self.token_url = token_url.into();
         self
+    }
+
+    /// A valid access token, refreshed when it is about to expire. The web player of the
+    /// window uses it to play audio on this device.
+    pub async fn token(&self) -> Result<String> {
+        self.access_token(false).await
     }
 
     async fn access_token(&self, force_refresh: bool) -> Result<String> {

@@ -1,0 +1,366 @@
+//! The built-in player: Cr1TiFy as a Spotify Connect device that plays the audio itself,
+//! so the app works without the official Spotify app.
+//!
+//! The audio comes from Spotify's own Web Playback SDK, the officially supported way for a
+//! third party app to play Spotify audio. It runs in a hidden web view inside the app window
+//! (WebView2, which has the DRM support the SDK needs) and talks to this module over a local
+//! web server on 127.0.0.1:
+//!
+//! * `GET  /p/<secret>/`        the player page
+//! * `GET  /p/<secret>/token`   a fresh access token for the SDK
+//! * `POST /p/<secret>/status`  progress and errors from the page, including the device ID
+//!
+//! The secret is random per start, so no other page can read the token. When the SDK reports
+//! its device, it is registered as the fallback device of the [`Client`]: "play" works even
+//! when no other device is active. Everything else (lists, queue, seek, volume) goes through
+//! the Web API to that device like to any other. Needs Spotify Premium and the `streaming`
+//! scope (log in again with `cr1tify login` after an update from an older version).
+
+use std::{sync::Arc, time::Duration};
+
+use rand::RngExt;
+use serde::Deserialize;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
+
+use crate::{client::Client, error::Result};
+
+/// The name of the device in the Spotify device list.
+pub const DEVICE_NAME: &str = "Cr1TiFy";
+/// How long to wait for the page to report its device before giving up.
+const READY_TIMEOUT: Duration = Duration::from_secs(45);
+const MAX_REQUEST: usize = 64 * 1024;
+
+/// What the player tells the window while it starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    Info(String),
+    Error(String),
+}
+
+const PAGE: &str = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>Cr1TiFy player</title>
+<style>
+  body { font-family: "Segoe UI", sans-serif; background: #181818; color: #fff; margin: 18px; }
+  h3 { margin: 0 0 8px; } p { margin: 4px 0; color: #b3b3b3; font-size: 13px; }
+  #s { color: #1ed760; font-size: 14px; } #s.err { color: #ff6b6b; }
+</style></head><body>
+<h3>Cr1TiFy player</h3>
+<p id="s">Starting...</p>
+<p>This window plays the audio. Keep it open, you can minimize it.</p>
+<script>
+const base = location.pathname;
+const el = document.getElementById('s');
+function report(kind, text, extra) {
+  el.textContent = text; el.className = kind === 'error' ? 'err' : '';
+  fetch(base + 'status', { method: 'POST', body: JSON.stringify(Object.assign({ kind, text }, extra || {})) }).catch(() => {});
+}
+window.onSpotifyWebPlaybackSDKReady = () => {
+  const player = new Spotify.Player({
+    name: '__NAME__',
+    volume: 0.5,
+    getOAuthToken: cb => fetch(base + 'token').then(r => r.json()).then(j => cb(j.access_token)),
+  });
+  player.addListener('ready', ({ device_id }) => report('ready', 'Ready, playing as "__NAME__"', { device_id }));
+  player.addListener('not_ready', () => report('error', 'The player went offline'));
+  for (const e of ['initialization_error', 'authentication_error', 'account_error', 'playback_error']) {
+    player.addListener(e, ({ message }) => report('error', e.replace('_', ' ') + ': ' + message));
+  }
+  player.addListener('player_state_changed', st => {
+    if (!st) { el.textContent = 'Idle'; return; }
+    const t = st.track_window.current_track;
+    fetch(base + 'status', { method: 'POST', body: JSON.stringify({ kind: 'debug', text: JSON.stringify({ paused: st.paused, pos: st.position, loading: st.loading, track: t.name }) }) }).catch(() => {});
+    el.textContent = (st.paused ? 'Paused: ' : 'Playing: ') + t.name + ' ' + Math.floor(st.position / 1000) + 's' + (st.loading ? ' (loading)' : '');
+  });
+  player.addListener('autoplay_failed', () => { el.textContent = 'Autoplay blocked: click once in this window'; el.className = 'err'; });
+  player.connect().then(ok => { if (!ok) report('error', 'Could not connect to Spotify'); });
+};
+</script>
+<script src="https://sdk.scdn.co/spotify-player.js"></script>
+</body></html>
+"#;
+
+#[derive(Debug, Deserialize)]
+struct StatusBody {
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    device_id: Option<String>,
+}
+
+/// One parsed HTTP request.
+#[derive(Debug, PartialEq, Eq)]
+struct Request {
+    method: String,
+    path: String,
+    host: String,
+    body: Vec<u8>,
+}
+
+/// Parses a request once the whole head is there. `Ok(None)` means more bytes are needed.
+fn parse_request(buf: &[u8]) -> std::result::Result<Option<Request>, &'static str> {
+    let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Ok(None);
+    };
+    let head = std::str::from_utf8(&buf[..head_end]).map_err(|_| "bad encoding")?;
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().unwrap_or("").split(' ');
+    let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+    if method.is_empty() || path.is_empty() {
+        return Err("bad request line");
+    }
+    let (mut host, mut length) = (String::new(), 0usize);
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            match name.trim().to_ascii_lowercase().as_str() {
+                "host" => host = value.trim().to_owned(),
+                "content-length" => length = value.trim().parse().map_err(|_| "bad length")?,
+                _ => {}
+            }
+        }
+    }
+    if length > MAX_REQUEST {
+        return Err("too large");
+    }
+    let body_start = head_end + 4;
+    if buf.len() < body_start + length {
+        return Ok(None);
+    }
+    Ok(Some(Request {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        host,
+        body: buf[body_start..body_start + length].to_vec(),
+    }))
+}
+
+fn response(status: &str, content_type: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// A local web server for the player page. Hands out the page, tokens and takes status reports.
+struct Server {
+    listener: TcpListener,
+    secret: String,
+}
+
+impl Server {
+    async fn bind() -> Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let secret: String = (0..24)
+            .map(|_| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[rand::rng().random_range(0..36)]))
+            .collect();
+        Ok(Self { listener, secret })
+    }
+
+    fn url(&self) -> Result<String> {
+        Ok(format!("http://127.0.0.1:{}/p/{}/", self.listener.local_addr()?.port(), self.secret))
+    }
+
+    /// Serves requests until the page reports a device, then keeps serving in the background
+    /// (the SDK asks for new tokens for as long as it runs). Reports go to `notify`.
+    async fn serve(self, client: Arc<Client>, notify: Arc<dyn Fn(Notice) + Send + Sync>) {
+        let prefix = format!("/p/{}/", self.secret);
+        loop {
+            let Ok((stream, _)) = self.listener.accept().await else { break };
+            let (client, notify, prefix) = (client.clone(), notify.clone(), prefix.clone());
+            tokio::spawn(async move {
+                let _ = handle(stream, &prefix, &client, &*notify).await;
+            });
+        }
+    }
+}
+
+async fn handle(
+    mut stream: TcpStream,
+    prefix: &str,
+    client: &Client,
+    notify: &(dyn Fn(Notice) + Send + Sync),
+) -> std::io::Result<()> {
+    let mut buf = Vec::new();
+    let request = loop {
+        let mut chunk = [0u8; 4096];
+        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut chunk))
+            .await
+            .map_err(|_| std::io::ErrorKind::TimedOut)??;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        match parse_request(&buf) {
+            Ok(Some(req)) => break req,
+            Ok(None) if buf.len() < MAX_REQUEST => {}
+            _ => return stream.write_all(&response("400 Bad Request", "text/plain", "bad request")).await,
+        }
+    };
+    let reply = route(&request, prefix, client, notify).await;
+    stream.write_all(&reply).await
+}
+
+async fn route(req: &Request, prefix: &str, client: &Client, notify: &(dyn Fn(Notice) + Send + Sync)) -> Vec<u8> {
+    // A page of another site must not be able to reach the token through a rebinding trick.
+    if !req.host.starts_with("127.0.0.1") {
+        return response("403 Forbidden", "text/plain", "forbidden");
+    }
+    let Some(rest) = req.path.strip_prefix(prefix) else {
+        return response("404 Not Found", "text/plain", "not found");
+    };
+    match (req.method.as_str(), rest) {
+        ("GET", "") => response("200 OK", "text/html; charset=utf-8", &PAGE.replace("__NAME__", DEVICE_NAME)),
+        ("GET", "token") => match client.token().await {
+            Ok(token) => response("200 OK", "application/json", &serde_json::json!({ "access_token": token }).to_string()),
+            Err(e) => response("500 Internal Server Error", "text/plain", &e.to_string()),
+        },
+        ("POST", "status") => {
+            if let Ok(status) = serde_json::from_slice::<StatusBody>(&req.body) {
+                apply_status(status, client, notify);
+            }
+            response("204 No Content", "text/plain", "")
+        }
+        _ => response("404 Not Found", "text/plain", "not found"),
+    }
+}
+
+fn apply_status(status: StatusBody, client: &Client, notify: &(dyn Fn(Notice) + Send + Sync)) {
+    match (status.kind.as_str(), status.device_id) {
+        ("ready", Some(id)) => {
+            client.set_fallback_device(Some(id));
+            notify(Notice::Info(format!("Built-in player ready as \"{DEVICE_NAME}\"")));
+        }
+        ("error", _) => {
+            client.set_fallback_device(None);
+            notify(Notice::Error(format!("Built-in player: {}", status.text)));
+        }
+        ("debug", _) if std::env::var_os("CR1TIFY_PLAYER_DEBUG").is_some() => eprintln!("[player] {}", status.text),
+        _ => {}
+    }
+}
+
+/// Starts the player's local server in the background. The returned channel yields the page
+/// URL as soon as the server listens; the window shows it in a hidden web view (see
+/// [`crate::gui`]), so there is just one window. Progress and problems go to `notify`.
+pub fn spawn(client: Arc<Client>, notify: impl Fn(Notice) + Send + Sync + 'static) -> std::sync::mpsc::Receiver<String> {
+    let (url_tx, url_rx) = std::sync::mpsc::channel();
+    tokio::spawn(async move {
+        let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(notify);
+        if let Err(e) = run(client, notify.clone(), url_tx).await {
+            notify(Notice::Error(e.to_string()));
+        }
+    });
+    url_rx
+}
+
+async fn run(
+    client: Arc<Client>,
+    notify: Arc<dyn Fn(Notice) + Send + Sync>,
+    url_tx: std::sync::mpsc::Sender<String>,
+) -> Result<()> {
+    notify(Notice::Info("Starting the built-in player...".into()));
+    let server = Server::bind().await?;
+    let _ = url_tx.send(server.url()?);
+    tokio::spawn(server.serve(client.clone(), notify.clone()));
+    tokio::time::sleep(READY_TIMEOUT).await;
+    if !client.has_fallback_device() {
+        notify(Notice::Error(
+            "The built-in player did not start. Log in again with `cr1tify login` if the streaming scope is missing, and check that the Edge WebView2 runtime is installed".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::auth::{Session, Token};
+
+    fn client() -> Arc<Client> {
+        let session = Session {
+            client_id: "cid".into(),
+            redirect_uri: "http://127.0.0.1:8888/callback".into(),
+            token: Token {
+                access_token: "tok123".into(),
+                refresh_token: None,
+                expires_at: u64::MAX,
+                scope: String::new(),
+            },
+        };
+        Arc::new(Client::new(session, None))
+    }
+
+    #[test]
+    fn parses_requests_incrementally() {
+        let raw = b"POST /p/x/status HTTP/1.1\r\nHost: 127.0.0.1:5\r\nContent-Length: 4\r\n\r\nabcd";
+        assert_eq!(parse_request(&raw[..20]), Ok(None));
+        // Head complete but the body is not.
+        assert_eq!(parse_request(&raw[..raw.len() - 1]), Ok(None));
+        let req = parse_request(raw).unwrap().unwrap();
+        assert_eq!((req.method.as_str(), req.path.as_str(), req.host.as_str()), ("POST", "/p/x/status", "127.0.0.1:5"));
+        assert_eq!(req.body, b"abcd");
+        assert!(parse_request(b"\r\n\r\n").is_err());
+        assert!(parse_request(b"GET / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n").is_err());
+    }
+
+    async fn request(port: u16, raw: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(raw.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        out
+    }
+
+    #[tokio::test]
+    async fn serves_page_token_and_status_only_under_the_secret() {
+        let client = client();
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let sink = notices.clone();
+        let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(move |n| sink.lock().unwrap().push(n));
+        let server = Server::bind().await.unwrap();
+        let url = server.url().unwrap();
+        let port: u16 = url.split(':').nth(2).unwrap().split('/').next().unwrap().parse().unwrap();
+        let secret = server.secret.clone();
+        tokio::spawn(server.serve(client.clone(), notify));
+
+        let page = request(port, &format!("GET /p/{secret}/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).await;
+        assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
+        assert!(page.contains("Spotify.Player") && page.contains("name: 'Cr1TiFy'"));
+
+        let token = request(port, &format!("GET /p/{secret}/token HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).await;
+        assert!(token.contains(r#""access_token":"tok123""#), "{token}");
+
+        // Wrong secret, wrong host: nothing is handed out.
+        let wrong = request(port, &format!("GET /p/nope/token HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).await;
+        assert!(wrong.starts_with("HTTP/1.1 404") && !wrong.contains("tok123"));
+        let rebind = request(port, &format!("GET /p/{secret}/token HTTP/1.1\r\nHost: evil.example\r\n\r\n")).await;
+        assert!(rebind.starts_with("HTTP/1.1 403") && !rebind.contains("tok123"));
+
+        // The page reports its device: it becomes the fallback and the window is told.
+        let body = r#"{"kind":"ready","text":"ok","device_id":"dev42"}"#;
+        let status = request(
+            port,
+            &format!("POST /p/{secret}/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n{body}", body.len()),
+        )
+        .await;
+        assert!(status.starts_with("HTTP/1.1 204"), "{status}");
+        assert!(client.has_fallback_device());
+        assert_eq!(notices.lock().unwrap().last(), Some(&Notice::Info("Built-in player ready as \"Cr1TiFy\"".into())));
+
+        // An error from the page clears the fallback again.
+        let body = r#"{"kind":"error","text":"account error: premium required"}"#;
+        request(
+            port,
+            &format!("POST /p/{secret}/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n{body}", body.len()),
+        )
+        .await;
+        assert!(!client.has_fallback_device());
+        assert!(matches!(notices.lock().unwrap().last(), Some(Notice::Error(t)) if t.contains("premium")));
+    }
+}

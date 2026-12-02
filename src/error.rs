@@ -22,7 +22,7 @@ pub enum Error {
     #[error("not logged in, run `cr1tify login` first")]
     NotLoggedIn,
 
-    #[error("built-in player: {0}")]
+    #[error("web player: {0}")]
     Player(String),
 
     #[error("io error: {0}")]
