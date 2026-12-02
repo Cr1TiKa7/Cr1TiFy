@@ -91,6 +91,7 @@ impl GuiApp {
         self.show_stats = false;
         self.show_artist = false;
         self.show_now = false;
+        self.show_settings = false;
         if self.now_fullscreen {
             self.now_fullscreen = false;
             self.fullscreen_request = Some(false);

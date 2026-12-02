@@ -983,7 +983,6 @@ impl GuiApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.draw_content(ui));
-        self.draw_settings(&ctx);
         self.draw_picker(&ctx);
         self.draw_dedup(&ctx);
         self.draw_theme_import(&ctx);
@@ -1098,7 +1097,7 @@ impl GuiApp {
         let color = th.style(&["sidebar-item"], resp.hovered() || self.show_settings).color.unwrap_or(muted);
         icons::paint(ui.painter(), gear.shrink(5.0), Icon::Settings, color, false);
         if resp.clicked() {
-            self.show_settings = !self.show_settings;
+            self.toggle_settings();
         }
         self.run(actions);
     }
@@ -1195,7 +1194,7 @@ impl GuiApp {
         ui.scope_builder(UiBuilder::new().max_rect(bottom), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if self.sidebar_item(ui, Icon::Settings, "Settings", self.show_settings).clicked() {
-                self.show_settings = !self.show_settings;
+                self.toggle_settings();
             }
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
             icons::paint(
@@ -1260,6 +1259,11 @@ impl GuiApp {
         let rect = ui.max_rect();
         if let Some(bg) = st.background {
             paint_fill(ui.painter(), rect, 0.0, self.tinted(bg), Some(CONTENT_FADE));
+        }
+        if self.show_settings {
+            self.draw_settings(ui, rect);
+            self.draw_toast(ui, rect);
+            return;
         }
         if self.show_now {
             self.draw_now(ui, rect);
@@ -2086,19 +2090,24 @@ impl GuiApp {
 
     // ---- popups ----
 
-    fn draw_settings(&mut self, ctx: &egui::Context) {
-        if !self.show_settings {
-            return;
-        }
-        let mut open = true;
+    /// Opens the settings page, or closes it when it is open.
+    fn toggle_settings(&mut self) {
+        let open = !self.show_settings;
+        self.close_overlays();
+        self.show_settings = open;
+    }
+
+    /// The settings as a page that replaces the content and scrolls.
+    fn draw_settings(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let mut chosen = None;
         let mut accent_choice: Option<Option<Color32>> = None;
-        egui::Window::new("Settings")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, -24.0])
-            .show(ctx, |ui| {
+        let title = self.theme.style(&["title"], false);
+        let inner = rect.shrink2(vec2(self.theme.style(&["content"], false).padding.unwrap_or(28.0), 20.0));
+        ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            ui.label(rich("Settings", title.font_size.unwrap_or(30.0), title.color.unwrap_or(Color32::WHITE)));
+            ui.add_space(10.0);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_max_width(760.0);
                 ui.label(rich("Theme", 15.0, ui.visuals().strong_text_color()));
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
@@ -2161,8 +2170,9 @@ impl GuiApp {
                 ui.label(rich("Equalizer", 15.0, ui.visuals().strong_text_color()));
                 ui.add_space(4.0);
                 self.draw_equalizer(ui);
+                ui.add_space(24.0);
             });
-        self.show_settings = open;
+        });
         if let Some(i) = chosen {
             self.set_theme(i);
             save_theme(&self.sources[i].name);

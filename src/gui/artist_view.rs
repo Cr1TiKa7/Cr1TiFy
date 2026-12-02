@@ -22,7 +22,7 @@ fn release_line(album: &Album) -> String {
 
 impl GuiApp {
     pub(super) fn overlay_open(&self) -> bool {
-        self.show_lyrics || self.show_stats || self.show_artist || self.show_now
+        self.show_lyrics || self.show_stats || self.show_artist || self.show_now || self.show_settings
     }
 
     /// Shows the page of `artist` and loads what it needs.

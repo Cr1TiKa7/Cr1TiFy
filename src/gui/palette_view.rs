@@ -168,7 +168,11 @@ impl GuiApp {
                 }
             }
             Cmd::Search => self.search.focus = true,
-            Cmd::Settings => self.show_settings = true,
+            Cmd::Settings => {
+                if !self.show_settings {
+                    self.toggle_settings();
+                }
+            }
             Cmd::PlayPause => actions.extend(self.app.toggle_play()),
             Cmd::Next => actions.push(Action::Next),
             Cmd::Previous => actions.push(Action::Previous),
