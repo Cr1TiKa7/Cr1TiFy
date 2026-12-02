@@ -99,7 +99,7 @@ The window starts its own Spotify Connect device named "Cr1TiFy" and plays the a
 
 - Home shows what plays now and your playlists, with a Queue tab. Your Library has Playlists, Albums, Liked Songs and Artists. Playlists and albums are cards: click opens, the green button on a card plays it. Artists are round and play on click.
 - Track lists: double-click plays, right-click gives Play, Add to queue, Like, Unlike. Long lists load the next page when you scroll to the end.
-- Player bar: cover, title, a heart that shows and toggles whether the track is liked, shuffle, previous, play/pause, next, repeat, seek slider, queue, device picker and volume. `space` toggles play and pause.
+- Player bar: cover, title, a heart that shows and toggles whether the track is liked, shuffle, previous, play/pause, next, repeat, seek slider, queue, device picker and volume. `space` toggles play and pause, `Ctrl` with left or right skips, `Ctrl` with up or down changes the volume.
 
 ### Themes (CSS)
 

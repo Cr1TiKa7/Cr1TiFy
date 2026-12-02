@@ -609,8 +609,8 @@ impl GuiApp {
         self.draw_settings(&ctx);
         self.draw_picker(&ctx);
 
-        if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            let actions = self.app.toggle_play();
+        if !ctx.egui_wants_keyboard_input() {
+            let actions = ctx.input(|i| shortcut_actions(&mut self.app, &|key, command| i.key_pressed(key) && i.modifiers.command == command));
             self.run(actions);
         }
         ctx.request_repaint_after(REPAINT_EVERY);
@@ -1541,6 +1541,30 @@ impl GuiApp {
 }
 
 /// Downloads and decodes a card image in the background. A failure is reported as `image: None`.
+/// Keyboard shortcuts for the player: Space plays and pauses, Ctrl with left or right
+/// skips, Ctrl with up or down changes the volume. `pressed(key, command)` tells whether the
+/// key went down in this frame with (or without) the command key held.
+fn shortcut_actions(app: &mut App, pressed: &dyn Fn(egui::Key, bool) -> bool) -> Vec<Action> {
+    let mut actions = Vec::new();
+    if pressed(egui::Key::Space, false) {
+        actions.extend(app.toggle_play());
+    }
+    if pressed(egui::Key::ArrowRight, true) {
+        actions.push(Action::Next);
+    }
+    if pressed(egui::Key::ArrowLeft, true) {
+        actions.push(Action::Previous);
+    }
+    for (key, step) in [(egui::Key::ArrowUp, 5i32), (egui::Key::ArrowDown, -5)] {
+        if pressed(key, true)
+            && let Some(volume) = app.volume()
+        {
+            actions.extend(app.set_volume_to((volume as i32 + step).clamp(0, 100) as u8));
+        }
+    }
+    actions
+}
+
 /// The horizontal line all icons of the player bar sit on: a little above the bar's middle,
 /// because the position slider takes the space below the controls.
 fn icon_line(bar: Rect) -> f32 {
@@ -1761,6 +1785,23 @@ mod tests {
         assert_eq!(sources[i].path.as_deref(), Some(path.as_path()));
         assert_eq!(sources.len(), 4);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn keyboard_shortcuts_control_the_player() {
+        let mut app = App::new();
+        app.apply(Msg::Playback(Some(playing_state())));
+        let only = |key: egui::Key, command: bool| move |k: egui::Key, c: bool| k == key && c == command;
+        assert_eq!(shortcut_actions(&mut app, &only(egui::Key::ArrowRight, true)), vec![Action::Next]);
+        assert_eq!(shortcut_actions(&mut app, &only(egui::Key::ArrowLeft, true)), vec![Action::Previous]);
+        // Arrows without Ctrl and an unrelated key do nothing.
+        assert!(shortcut_actions(&mut app, &only(egui::Key::ArrowRight, false)).is_empty());
+        assert!(shortcut_actions(&mut app, &only(egui::Key::A, true)).is_empty());
+        assert!(!shortcut_actions(&mut app, &only(egui::Key::Space, false)).is_empty());
+        let before = app.volume().expect("the test state has a device with a volume");
+        let up = shortcut_actions(&mut app, &only(egui::Key::ArrowUp, true));
+        assert_eq!(up.len(), 1);
+        assert_eq!(app.volume(), Some((before + 5).min(100)));
     }
 
     fn gui() -> GuiApp {
