@@ -31,7 +31,12 @@ jobs:
       - name: Test
         run: cargo test --locked --features gui
 
+      # The Client ID of the Spotify app is built into the exe, so the login screen only has a
+      # button. It is no secret (every login link carries it). A repository variable of the same
+      # name replaces it, for example for a fork with its own Spotify app.
       - name: Build
+        env:
+          CR1TIFY_CLIENT_ID: ${{ vars.CR1TIFY_CLIENT_ID || 'ed51fb9044cf4be6add281cfc94dd03b' }}
         run: cargo build --release --locked --features gui
 
       - name: Collect the files of the release

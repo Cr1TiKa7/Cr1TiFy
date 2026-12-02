@@ -116,11 +116,16 @@ pub(super) struct LoginScreen {
 
 impl LoginScreen {
     pub(super) fn new(config: PathBuf, note: Option<String>) -> Self {
-        let saved = read_client_id(&config);
-        let from_env = std::env::var("CR1TIFY_CLIENT_ID").ok().filter(|id| valid_client_id(id.trim()));
-        let built_in = BUILT_IN_CLIENT_ID.filter(|id| valid_client_id(id.trim())).map(str::to_owned);
-        let fixed_id = saved.is_none() && from_env.is_none() && built_in.is_some();
-        let client_id = saved.or(from_env).or(built_in).unwrap_or_default();
+        let from_env = std::env::var("CR1TIFY_CLIENT_ID").ok();
+        Self::with_ids(config, note, from_env.as_deref(), BUILT_IN_CLIENT_ID)
+    }
+
+    /// An ID from the environment or the build is fixed: it is used and the field is not shown,
+    /// so the user only presses the button. Otherwise the remembered ID fills the field.
+    fn with_ids(config: PathBuf, note: Option<String>, from_env: Option<&str>, built_in: Option<&str>) -> Self {
+        let fixed = [from_env, built_in].into_iter().flatten().map(str::trim).find(|id| valid_client_id(id)).map(str::to_owned);
+        let fixed_id = fixed.is_some();
+        let client_id = fixed.or_else(|| read_client_id(&config)).unwrap_or_default();
         let (tx, rx) = mpsc::unbounded_channel();
         LoginScreen { config, client_id, fixed_id, state: LoginState::Idle, note, tx, rx, task: None, icon: None }
     }
@@ -347,9 +352,25 @@ mod tests {
     async fn a_remembered_id_is_filled_in() {
         let dir = temp("fill");
         save_client_id(&dir, "0123456789abcdef0123456789abcdef");
-        let screen = LoginScreen::new(dir.clone(), Some("Logged out".into()));
+        let screen = LoginScreen::with_ids(dir.clone(), Some("Logged out".into()), None, None);
         assert_eq!(screen.client_id, "0123456789abcdef0123456789abcdef");
         assert!(!screen.fixed_id);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_id_from_the_build_wins_and_hides_the_field() {
+        let dir = temp("built-in");
+        save_client_id(&dir, "0123456789abcdef0123456789abcdef");
+        let build = "ffffffffffffffffffffffffffffffff";
+        let screen = LoginScreen::with_ids(dir.clone(), None, None, Some(build));
+        assert_eq!(screen.client_id, build);
+        assert!(screen.fixed_id);
+        // The environment is tried first, and a bad value is skipped.
+        let env = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        assert_eq!(LoginScreen::with_ids(dir.clone(), None, Some(env), Some(build)).client_id, env);
+        let skipped = LoginScreen::with_ids(dir.clone(), None, Some("bad"), Some(build));
+        assert_eq!(skipped.client_id, build);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
