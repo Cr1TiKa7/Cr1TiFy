@@ -12,6 +12,7 @@ mod audio_name;
 mod eq_view;
 mod icons;
 mod lyrics_view;
+mod player_runtime;
 pub mod theme;
 
 use std::{
@@ -497,6 +498,10 @@ impl GuiApp {
         let Some(rx) = &self.player_url else { return };
         let Ok(url) = rx.try_recv() else { return };
         self.player_url = None;
+        if let Some(runtime) = player_runtime::prepare() {
+            // SAFETY: set once before the web view exists, nothing reads it concurrently.
+            unsafe { std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", runtime) };
+        }
         match build_player_view(frame, &url) {
             Ok(view) => {
                 self.player_view = Some(view);

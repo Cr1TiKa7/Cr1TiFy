@@ -8,7 +8,7 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
         res.set("ProductName", "Cr1TiFy");
-        res.set("FileDescription", "Cr1TiFy, a Spotify client");
+        res.set("FileDescription", "Cr1TiFy");
         if let Err(e) = res.compile() {
             // A missing resource compiler must not break the build, the icon is cosmetic.
             println!("cargo:warning=could not embed the icon: {e}");
