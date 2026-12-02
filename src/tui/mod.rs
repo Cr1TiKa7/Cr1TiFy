@@ -176,22 +176,51 @@ async fn load_radar(client: &Client) -> Result<Vec<Album>> {
     if let Some((day, albums)) = &cached
         && *day == today
     {
-        return Ok(crate::release_radar::recent(albums.clone(), today));
+        return Ok(crate::release_radar::within(albums.clone(), today, crate::release_radar::WIDE_DAYS));
     }
     let artists = client.followed_artists(PAGE, None).await?.items;
+    let debug = std::env::var_os("CR1TIFY_DEBUG").is_some();
+    // The years a release of the window can have been made in.
+    let (year_from, _, _) = crate::history::civil_from_days(today.saturating_sub(crate::release_radar::WIDE_DAYS) as i64);
+    let (year_to, _, _) = crate::history::civil_from_days(today as i64);
     let mut albums = Vec::new();
-    for id in artists.into_iter().filter_map(|a| a.id) {
-        match client.artist_albums(&id, 10).await {
-            Ok(page) => albums.extend(page.items),
-            // Limited: stop at once, more requests only make it last longer. Use the old radar.
+    // Once the album endpoint limits the app, the rest is asked by search (which has its own limit).
+    let mut by_search = false;
+    let mut failed = 0;
+    for artist in artists {
+        let Some(id) = artist.id else { continue };
+        let result = if by_search {
+            client.artist_recent_by_search(&id, &artist.name, year_from, year_to).await
+        } else {
+            client.artist_albums(&id, 10).await.map(|p| p.items)
+        };
+        match result {
+            Ok(found) => albums.extend(found),
+            Err(crate::error::Error::RateLimited(wait)) if !by_search => {
+                if debug {
+                    eprintln!("radar: album endpoint limited ({wait:?}) at {}, searching instead", artist.name);
+                }
+                by_search = true;
+                match client.artist_recent_by_search(&id, &artist.name, year_from, year_to).await {
+                    Ok(found) => albums.extend(found),
+                    Err(_) => failed += 1,
+                }
+            }
+            // Limited twice: stop, more requests only make it last longer. Use the old radar.
             Err(crate::error::Error::RateLimited(_)) => {
-                return Ok(crate::release_radar::recent(cached.map(|c| c.1).unwrap_or_default(), today));
+                if debug {
+                    eprintln!("radar: search limited as well at {}", artist.name);
+                }
+                return Ok(crate::release_radar::within(albums.into_iter().chain(cached.map(|c| c.1).unwrap_or_default()).collect(), today, crate::release_radar::WIDE_DAYS));
             }
             // One artist failing must not hide the others.
-            Err(_) => {}
+            Err(_) => failed += 1,
         }
     }
-    let found = crate::release_radar::recent(albums, today);
+    if debug {
+        eprintln!("radar: {} albums found, {failed} artists failed, by search: {by_search}", albums.len());
+    }
+    let found = crate::release_radar::within(albums, today, crate::release_radar::WIDE_DAYS);
     crate::release_radar::save_cache(today, &found);
     Ok(found)
 }

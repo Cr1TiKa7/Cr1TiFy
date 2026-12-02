@@ -319,6 +319,8 @@ pub struct App {
     pub queue: Option<Queue>,
     /// New releases of the followed artists, for the home page.
     pub radar: Vec<Album>,
+    /// All releases of the followed artists the radar knows (the last weeks and months).
+    pub releases: Vec<Album>,
     pub stats: StatsState,
     /// The start of the user's playlists, once read (see [`crate::mixes`]).
     pub mix_source: Option<std::sync::Arc<Vec<crate::mixes::SourcePlaylist>>>,
@@ -376,6 +378,7 @@ impl App {
             loading_more: false,
             queue: None,
             radar: Vec::new(),
+            releases: Vec::new(),
             stats: StatsState::Idle,
             mix_source: None,
             artist: None,
@@ -1115,7 +1118,16 @@ impl App {
                 self.artists_next = next;
             }
             Msg::Queue(q) => self.queue = Some(q),
-            Msg::Radar(albums) => self.radar = albums,
+            Msg::Radar(albums) => {
+                // The home page shows the last weeks, the page of the releases all of them.
+                let today = crate::release_radar::today();
+                self.radar = albums
+                    .iter()
+                    .filter(|a| a.release_date.as_deref().and_then(crate::release_radar::release_day).is_none_or(|d| today.saturating_sub(d) <= crate::release_radar::WINDOW_DAYS))
+                    .cloned()
+                    .collect();
+                self.releases = albums;
+            }
             Msg::Stats(stats) => self.stats = StatsState::Ready(stats),
             Msg::MixSource(list) => self.mix_source = Some(list),
             Msg::ArtistLoaded { id, tracks, albums } => {

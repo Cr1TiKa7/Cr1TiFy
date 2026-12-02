@@ -25,6 +25,7 @@ mod palette_view;
 mod pins;
 mod plugin_view;
 mod queue_view;
+mod releases_view;
 mod quick_view;
 mod search_view;
 mod theme_import;
@@ -633,6 +634,10 @@ struct GuiApp {
     show_stats: bool,
     /// An artist page is open instead of the normal content.
     show_artist: bool,
+    /// The page with the list of new releases, its time span (index in `SPANS`) and kind.
+    show_releases: bool,
+    releases_span: usize,
+    releases_kind: artist_view::Disco,
     /// The small popup of the player bar (equalizer or output) while it is open.
     quick: Option<QuickOpen>,
     /// The plugins: the list, which ones run and what they were told.
@@ -767,6 +772,9 @@ impl GuiApp {
             show_lyrics: false,
             show_stats: false,
             show_artist: false,
+            show_releases: false,
+            releases_span: 0,
+            releases_kind: artist_view::Disco::All,
             quick: None,
             plugins: Plugins::load(),
             import: None,
@@ -1389,6 +1397,11 @@ impl GuiApp {
         }
         if self.show_artist {
             self.draw_artist(ui, rect);
+            self.draw_toast(ui, rect);
+            return;
+        }
+        if self.show_releases {
+            self.draw_releases(ui, rect);
             self.draw_toast(ui, rect);
             return;
         }
@@ -3275,8 +3288,24 @@ mod tests {
         assert!(!gui.radar_due());
         frame(&mut gui, &ctx);
 
-        gui.app.apply(Msg::Radar(vec![album("r1"), album("r2")]));
+        // Releases of today are on the home page, older ones only on the page of the releases.
+        let on_day = |n: &str, days_ago: u64| {
+            let (y, m, d) = crate::history::civil_from_days((release_radar::today() - days_ago) as i64);
+            Album { release_date: Some(format!("{y}-{m:02}-{d:02}")), ..album(n) }
+        };
+        gui.app.apply(Msg::Radar(vec![on_day("r1", 0), on_day("r2", 3), on_day("r3", 60)]));
         assert_eq!(radar_cards(&gui.app).len(), 2);
+        assert_eq!(gui.app.releases.len(), 3);
+        gui.open_releases();
+        frame(&mut gui, &ctx);
+        assert!(gui.show_releases && gui.overlay_open());
+        gui.releases_span = 1;
+        frame(&mut gui, &ctx);
+        gui.close_overlays();
+        assert!(!gui.show_releases);
+        // Opening the page counts as having seen the radar.
+        assert!(!gui.radar_due());
+        gui.radar_seen = None;
         assert!(gui.radar_due(), "never opened, so a reminder waits");
         gui.radar_seen = Some(release_radar::today());
         assert!(!gui.radar_due(), "opened today");

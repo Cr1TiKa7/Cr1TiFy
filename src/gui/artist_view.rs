@@ -20,12 +20,12 @@ pub(super) enum Disco {
 }
 
 /// Spotify calls EPs "single" as well, so a release with four songs or more counts as an EP.
-fn is_single(album: &Album) -> bool {
+pub(super) fn is_single(album: &Album) -> bool {
     album.album_type.as_deref() == Some("single") && album.total_tracks.unwrap_or(1) <= 3
 }
 
 impl Disco {
-    fn shows(self, album: &Album) -> bool {
+    pub(super) fn shows(self, album: &Album) -> bool {
         match self {
             Disco::All => true,
             Disco::Albums => !is_single(album),
@@ -48,7 +48,7 @@ fn release_line(album: &Album) -> String {
 
 impl GuiApp {
     pub(super) fn overlay_open(&self) -> bool {
-        self.show_lyrics || self.show_stats || self.show_artist || self.show_now || self.show_settings
+        self.show_lyrics || self.show_stats || self.show_artist || self.show_releases || self.show_now || self.show_settings
     }
 
     /// Shows the page of `artist` and loads what it needs.

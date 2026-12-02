@@ -12,6 +12,7 @@ pub(super) enum Cmd {
     LikedSongs,
     Queue,
     Stats,
+    Releases,
     Lyrics,
     NowPlaying,
     NowFullscreen,
@@ -104,6 +105,7 @@ impl GuiApp {
         add(Cmd::LikedSongs, "Go to Liked Songs");
         add(Cmd::Queue, "Show or hide the Queue");
         add(Cmd::Stats, "Open Stats and history");
+        add(Cmd::Releases, "Open New releases of followed artists");
         add(Cmd::Lyrics, "Show Lyrics");
         add(Cmd::NowPlaying, "Show Now Playing");
         add(Cmd::NowFullscreen, "Now Playing in fullscreen");
@@ -152,6 +154,7 @@ impl GuiApp {
             }
             Cmd::Queue => self.toggle_queue(),
             Cmd::Stats => self.open_stats(),
+            Cmd::Releases => self.open_releases(),
             Cmd::Lyrics => {
                 if !self.show_lyrics {
                     self.close_overlays();

@@ -15,6 +15,8 @@ use crate::{equalizer::config_dir, models::Album};
 
 /// How far back a release still counts as new.
 pub const WINDOW_DAYS: u64 = 28;
+/// How far back the list of releases goes (the page can show more than the home page).
+pub const WIDE_DAYS: u64 = 90;
 
 /// Days since 1970-01-01 (UTC) of today.
 pub fn today() -> u64 {
@@ -46,11 +48,16 @@ pub fn release_day(date: &str) -> Option<u64> {
 
 /// The releases from the last [`WINDOW_DAYS`] days up to `today`, newest first, each album once.
 pub fn recent(albums: Vec<Album>, today: u64) -> Vec<Album> {
+    within(albums, today, WINDOW_DAYS)
+}
+
+/// The releases of the last `days` days up to `today`, newest first, each album once.
+pub fn within(albums: Vec<Album>, today: u64, days: u64) -> Vec<Album> {
     let mut seen = HashSet::new();
     let mut found: Vec<(u64, Album)> = albums
         .into_iter()
         .filter_map(|a| Some((release_day(a.release_date.as_deref()?)?, a)))
-        .filter(|(day, _)| *day <= today && today - *day <= WINDOW_DAYS)
+        .filter(|(day, _)| *day <= today && today - *day <= days)
         .filter(|(_, a)| seen.insert(a.id.clone().unwrap_or_else(|| a.uri.clone())))
         .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));

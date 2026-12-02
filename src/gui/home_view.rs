@@ -89,6 +89,7 @@ impl GuiApp {
 
         let layout = self.home.clone();
         let mut change: Option<(usize, Change)> = None;
+        let mut show_releases = false;
         egui::ScrollArea::vertical().id_salt("home sections").auto_shrink([false, false]).show(ui, |ui| {
             for (n, (item, shown)) in layout.items.iter().copied().enumerate() {
                 // The Spotube layout shows what plays in the player bar.
@@ -104,6 +105,12 @@ impl GuiApp {
                     ui.horizontal(|ui| {
                         let color = if shown { title_color } else { muted };
                         ui.label(rich(item.title(), 22.0, color));
+                        if item == HomeItem::Radar && shown && !edit {
+                            ui.add_space(6.0);
+                            if ui.add(egui::Button::new("Show all").small()).on_hover_text("The list of the releases of the artists you follow").clicked() {
+                                show_releases = true;
+                            }
+                        }
                         if item == HomeItem::Radar && shown && self.radar_due() {
                             // The Friday reminder, until a release of the radar was opened.
                             ui.label(rich("NEW", 12.0, accent));
@@ -134,6 +141,9 @@ impl GuiApp {
                 ui.add_space(18.0);
             }
         });
+        if show_releases {
+            self.open_releases();
+        }
         if let Some((n, what)) = change {
             match what {
                 Change::Up => self.home.move_up(n),
@@ -160,6 +170,13 @@ impl GuiApp {
         }
     }
 
+    /// The cover of a song from what is loaded (the plays from before the history kept covers have none).
+    fn cover_of_song(&self, uri: &str) -> Option<String> {
+        let from = |t: &crate::models::Track| t.album.as_ref().and_then(|a| image_url(&a.images));
+        let source = self.app.mix_source.iter().flat_map(|s| s.iter()).flat_map(|p| p.tracks.iter());
+        source.chain(self.app.liked.iter()).find(|t| t.uri == uri).and_then(from)
+    }
+
     /// Opens one of our own mixes as a list of songs, like a playlist.
     pub(super) fn open_mix(&mut self, uri: &str) -> Vec<Action> {
         let Some(mix) = self.mixes.iter().find(|m| m.uri == uri).cloned() else { return Vec::new() };
@@ -181,7 +198,7 @@ impl GuiApp {
             HomeItem::Radar => radar_cards(&self.app),
             HomeItem::Recent => crate::history::recent(&self.history, RECENT_SONGS)
                 .into_iter()
-                .map(|e| Card { title: e.name.clone(), subtitle: e.artists.join(", "), uri: e.uri.clone(), image: e.image.clone() })
+                .map(|e| Card { title: e.name.clone(), subtitle: e.artists.join(", "), uri: e.uri.clone(), image: e.image.clone().or_else(|| self.cover_of_song(&e.uri)) })
                 .collect(),
             HomeItem::Mixes => self
                 .mixes

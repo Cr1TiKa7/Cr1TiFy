@@ -411,6 +411,16 @@ impl Client {
         Ok(albums)
     }
 
+    /// The newest releases of an artist found by search, for the years `from` to `to`. One
+    /// request: the way to ask for many artists when the album endpoint limits the app.
+    pub async fn artist_recent_by_search(&self, artist_id: &str, name: &str, from: i64, to: i64) -> Result<Vec<Album>> {
+        let query = format!("artist:\"{}\" year:{from}-{to}", name.replace('"', ""));
+        let found = self.search_page(&query, SearchType::Album, 0).await?;
+        let mut albums: Vec<Album> = found.albums.map(|p| p.items).unwrap_or_default();
+        albums.retain(|a| a.artists.iter().any(|x| x.id.as_deref() == Some(artist_id)));
+        Ok(albums)
+    }
+
     async fn search_page(&self, query: &str, kind: SearchType, offset: u32) -> Result<SearchResults> {
         self.get(
             "/search",

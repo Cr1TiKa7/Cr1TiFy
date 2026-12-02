@@ -12,7 +12,7 @@ use crate::tui::app::StatsState;
 
 /// How many rows the lists show before "Show all".
 const SHORT_LIST: usize = 10;
-const ROW_HEIGHT: f32 = 44.0;
+pub(super) const ROW_HEIGHT: f32 = 44.0;
 const OFFICIAL_WRAPPED: &str = "https://www.spotify.com/wrapped/";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,6 +90,7 @@ impl GuiApp {
         self.show_lyrics = false;
         self.show_stats = false;
         self.show_artist = false;
+        self.show_releases = false;
         self.show_now = false;
         self.show_settings = false;
         if self.now_fullscreen {
