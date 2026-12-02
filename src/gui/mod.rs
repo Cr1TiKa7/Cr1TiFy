@@ -1275,37 +1275,44 @@ impl GuiApp {
         let text = th.color(&["player"], Color32::WHITE);
         let muted = th.color(&["muted"], Color32::GRAY);
         let mut actions = Vec::new();
-        ui.horizontal_centered(|ui| {
-            let size = 60.0;
-            let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-            match &self.texture {
-                Some((_, tex)) => {
-                    egui::Image::new(tex).corner_radius(corner(4.0, rect)).fit_to_exact_size(rect.size()).paint_at(ui, rect);
-                }
-                None => {
-                    ui.painter().rect_filled(rect, 4.0, Color32::from_white_alpha(18));
-                }
+        // Laid out by hand around the vertical middle of the bar, so the text and the
+        // cover line up whether one or two lines of text are shown.
+        let area = ui.max_rect();
+        let mid = area.center().y;
+        let cover = Rect::from_center_size(pos2(area.left() + 30.0, mid), vec2(60.0, 60.0));
+        match &self.texture {
+            Some((_, tex)) => {
+                egui::Image::new(tex).corner_radius(corner(4.0, cover)).fit_to_exact_size(cover.size()).paint_at(ui, cover);
             }
-            ui.add_space(8.0);
-            let (name, artist) = match self.app.current_track() {
-                Some(t) => (t.name.clone(), t.artist_names()),
-                None => ("Nothing is playing".into(), String::new()),
-            };
-            ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 44.0).clamp(40.0, 210.0));
-                ui.add(egui::Label::new(rich(name, 14.0, text)).truncate());
-                ui.add(egui::Label::new(rich(artist, 12.0, muted)).truncate());
-            });
-            if self.app.current_track().is_some() {
-                let liked = self.app.is_current_liked();
-                let color = if liked { th.color(&["accent"], Color32::GREEN) } else { th.color(&["icon"], Color32::WHITE) };
-                let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-                icons::paint(ui.painter(), rect.shrink(5.0), Icon::Heart, if resp.hovered() && !liked { text } else { color }, liked);
-                if resp.clicked() {
-                    actions.extend(self.app.toggle_like_current());
-                }
+            None => {
+                ui.painter().rect_filled(cover, 4.0, Color32::from_white_alpha(18));
             }
-        });
+        }
+        let (name, artist) = match self.app.current_track() {
+            Some(t) => (t.name.clone(), t.artist_names()),
+            None => ("Nothing is playing".into(), String::new()),
+        };
+        let text_x = area.left() + 72.0;
+        let max_w = (area.width() - 72.0 - 44.0).clamp(40.0, 210.0);
+        let name_galley = ui.painter().layout_no_wrap(name, FontId::proportional(14.0), text);
+        let name_w = name_galley.size().x.min(max_w);
+        let clip = Rect::from_min_size(pos2(text_x, mid - 40.0), vec2(max_w, 80.0));
+        let painter = ui.painter().with_clip_rect(clip);
+        let name_y = if artist.is_empty() { mid } else { mid - 10.0 };
+        painter.galley(pos2(text_x, name_y - name_galley.size().y / 2.0), name_galley, text);
+        if !artist.is_empty() {
+            painter.text(pos2(text_x, mid + 10.0), Align2::LEFT_CENTER, artist, FontId::proportional(12.0), muted);
+        }
+        if self.app.current_track().is_some() {
+            let liked = self.app.is_current_liked();
+            let color = if liked { th.color(&["accent"], Color32::GREEN) } else { th.color(&["icon"], Color32::WHITE) };
+            let heart = Rect::from_center_size(pos2(text_x + name_w + 24.0, mid), vec2(30.0, 30.0));
+            let resp = ui.interact(heart, ui.scope_id().with("heart"), Sense::click());
+            icons::paint(ui.painter(), heart.shrink(5.0), Icon::Heart, if resp.hovered() && !liked { text } else { color }, liked);
+            if resp.clicked() {
+                actions.extend(self.app.toggle_like_current());
+            }
+        }
         self.run(actions);
     }
 
@@ -1316,7 +1323,8 @@ impl GuiApp {
         let shuffle = self.app.playback.as_ref().and_then(|p| p.shuffle_state).unwrap_or(false);
         let repeat_on = self.app.playback.as_ref().and_then(|p| p.repeat_state.as_deref()).is_some_and(|r| r != "off");
 
-        ui.add_space(12.0);
+        // The controls and the position row are one block, centered in the bar.
+        ui.add_space(((ui.available_height() - 64.0) / 2.0).max(0.0));
         // Centered row of controls: four icons of 32, a 40 px play button, five gaps of 8.
         let total = 4.0 * 32.0 + 40.0 + 4.0 * 8.0;
         ui.horizontal(|ui| {
@@ -1354,20 +1362,21 @@ impl GuiApp {
             }
         });
 
-        // Position: time, slider, duration.
-        if let Some(duration) = self.app.current_track().map(|t| t.duration_ms).filter(|d| *d > 0) {
-            let pos = self.app.progress_ms();
-            let muted = th.color(&["muted"], Color32::GRAY);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.add_sized(vec2(40.0, 16.0), egui::Label::new(rich(format_duration(pos), 12.0, muted)));
-                let width = (ui.available_width() - 56.0).max(60.0);
-                if let Some(v) = self.slider(ui, pos as f64, duration as f64, width) {
-                    actions.extend(self.app.seek_to(v as u64));
-                }
-                ui.add_sized(vec2(40.0, 16.0), egui::Label::new(rich(format_duration(duration), 12.0, muted)));
-            });
-        }
+        // Position: time, slider, duration. The row stays when nothing plays.
+        let duration = self.app.current_track().map_or(0, |t| t.duration_ms);
+        let pos = self.app.progress_ms();
+        let muted = th.color(&["muted"], Color32::GRAY);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.add_sized(vec2(40.0, 16.0), egui::Label::new(rich(format_duration(pos), 12.0, muted)));
+            let width = (ui.available_width() - 56.0).max(60.0);
+            if let Some(v) = self.slider(ui, pos as f64, duration as f64, width)
+                && duration > 0
+            {
+                actions.extend(self.app.seek_to(v as u64));
+            }
+            ui.add_sized(vec2(40.0, 16.0), egui::Label::new(rich(format_duration(duration), 12.0, muted)));
+        });
         self.run(actions);
     }
 
