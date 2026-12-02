@@ -58,7 +58,9 @@ const CARD_GAP: f32 = 12.0;
 /// Opens the window and blocks until it is closed. Needs a running tokio runtime
 /// entered on this thread, because the API calls are spawned on it. `theme` is the name
 /// of a theme or the path of a `.css` file; without it the last choice is used.
-pub fn run(client: Client, theme: Option<&str>) -> Result<()> {
+/// `built_in_player` starts the audio player (see [`crate::player`]) so the app works
+/// without the official Spotify app.
+pub fn run(client: Client, theme: Option<&str>, built_in_player: bool) -> Result<()> {
     let mut sources = theme::available(theme::user_dir().as_deref());
     let wanted = theme.map(str::to_owned).or_else(read_saved_theme);
     let index = wanted
@@ -80,7 +82,7 @@ pub fn run(client: Client, theme: Option<&str>) -> Result<()> {
         options,
         Box::new(move |cc| {
             install_fonts(&cc.egui_ctx);
-            Ok(Box::new(GuiApp::new(client, sources, index)))
+            Ok(Box::new(GuiApp::new(client, sources, index, built_in_player)))
         }),
     )
     .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
@@ -374,7 +376,7 @@ struct GuiApp {
 }
 
 impl GuiApp {
-    fn new(client: Arc<Client>, sources: Vec<ThemeSource>, source: usize) -> Self {
+    fn new(client: Arc<Client>, sources: Vec<ThemeSource>, source: usize, built_in_player: bool) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let source = source.min(sources.len().saturating_sub(1));
         let current = sources.get(source).cloned().unwrap_or(ThemeSource {
@@ -405,6 +407,15 @@ impl GuiApp {
         };
         tui::spawn_playback_poll(this.client.clone(), this.tx.clone(), Duration::ZERO);
         this.run(vec![Action::LoadMe, Action::LoadPlaylists]);
+        if built_in_player {
+            let tx = this.tx.clone();
+            crate::player::spawn(this.client.clone(), move |notice| {
+                let _ = tx.send(match notice {
+                    crate::player::Notice::Info(text) => Msg::Notice(text),
+                    crate::player::Notice::Error(text) => Msg::Error(text),
+                });
+            });
+        }
         this
     }
 
@@ -1709,7 +1720,7 @@ mod tests {
             },
         };
         let client = Client::new(session, None).with_base_urls("http://127.0.0.1:1", "http://127.0.0.1:1");
-        GuiApp::new(Arc::new(client), theme::available(None), 0)
+        GuiApp::new(Arc::new(client), theme::available(None), 0, false)
     }
 
     fn frame(gui: &mut GuiApp, ctx: &egui::Context) {
@@ -1847,7 +1858,7 @@ mod tests {
             token: crate::auth::Token { access_token: "t".into(), refresh_token: None, expires_at: u64::MAX, scope: String::new() },
         };
         let client = Client::new(session, None).with_base_urls("http://127.0.0.1:1", "http://127.0.0.1:1");
-        let mut gui = GuiApp::new(Arc::new(client), sources, i);
+        let mut gui = GuiApp::new(Arc::new(client), sources, i, false);
         assert_eq!(gui.theme.style(&["body"], false).color, Some(Color32::from_rgb(0x11, 0x11, 0x11)));
 
         std::fs::write(&path, ".body { color: #222222; }").unwrap();

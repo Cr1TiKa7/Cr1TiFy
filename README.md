@@ -93,6 +93,10 @@ cargo run --features gui --bin cr1tify-gui -- --theme synthwave
 
 A native window built with egui, laid out like the Spotify desktop client: a sidebar (Home, Search, Your Library, your playlists, settings, your name), tabs and a grid of cover cards in the middle, a player bar at the bottom. It shares its state and API calls with the terminal UI. The `gui` feature is optional so that the CLI and the terminal UI stay quick to build. Install it with `cargo install --path . --features gui`.
 
+### Built-in player (works without the Spotify app)
+
+The window starts its own Spotify Connect device named "Cr1TiFy" (librespot) and plays the audio itself, so the official Spotify app does not have to run. It needs a Spotify Premium account. On the first start a browser tab asks you to log in to Spotify for the player (`streaming` scope, separate from `cr1tify login`); the credentials are cached in `%APPDATA%\cr1tify\player`, later starts connect on their own. The status line at the bottom of the window shows the progress. Once the device is up, "play" uses it whenever no other device is active; if another device is active (your phone, the Spotify app) it keeps playing there until you pick "Cr1TiFy" in the device list. `--no-player` turns this off. The player is the `player` cargo feature, which the `gui` feature includes; `Cargo.lock` pins `vergen` to 9.0.6 because 9.1 breaks the librespot build script.
+
 - Home shows what plays now and your playlists, with a Queue tab. Your Library has Playlists, Albums, Liked Songs and Artists. Playlists and albums are cards: click opens, the green button on a card plays it. Artists are round and play on click.
 - Track lists: double-click plays, right-click gives Play, Add to queue, Like, Unlike. Long lists load the next page when you scroll to the end.
 - Player bar: cover, title, a heart that shows and toggles whether the track is liked, shuffle, previous, play/pause, next, repeat, seek slider, queue, device picker and volume. `space` toggles play and pause.

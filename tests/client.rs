@@ -319,3 +319,36 @@ async fn play_uris_sends_json_body_and_device() {
     assert!(req.starts_with("PUT /me/player/play?device_id=dev1 "));
     assert!(req.contains(r#"{"uris":["spotify:track:1"]}"#));
 }
+
+const NO_DEVICE: &str = r#"{"error":{"status":404,"message":"Player command failed: No active device found","reason":"NO_ACTIVE_DEVICE"}}"#;
+
+#[tokio::test]
+async fn play_falls_back_to_the_set_device_when_none_is_active() {
+    let (base, seen) = mock_server(vec![(404, NO_DEVICE), (204, "")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    client.set_fallback_device(Some("builtin1".into()));
+    client
+        .play(PlayTarget::Uris(vec!["spotify:track:t".into()]), None)
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(!seen[0].contains("device_id"));
+    assert!(seen[1].starts_with("PUT /me/player/play?device_id=builtin1 "), "{}", seen[1]);
+    // The body is sent again.
+    assert!(seen[1].contains(r#""uris":["spotify:track:t"]"#));
+}
+
+#[tokio::test]
+async fn play_without_a_fallback_or_with_a_chosen_device_does_not_retry() {
+    let (base, seen) = mock_server(vec![(404, NO_DEVICE)]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    assert!(client.play(PlayTarget::Resume, None).await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    let (base, seen) = mock_server(vec![(404, NO_DEVICE)]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    client.set_fallback_device(Some("builtin1".into()));
+    assert!(client.play(PlayTarget::Resume, Some("other")).await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}

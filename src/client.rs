@@ -32,6 +32,8 @@ pub struct Client {
     token_url: String,
     session: Mutex<Session>,
     store: Option<SessionStore>,
+    /// A device to target when a play command finds no active device.
+    fallback_device: std::sync::Mutex<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -60,7 +62,18 @@ impl Client {
             token_url: TOKEN_URL.to_owned(),
             session: Mutex::new(session),
             store,
+            fallback_device: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Sets the device that `play` falls back to when Spotify reports no active device
+    /// (for example the built-in player, which is idle until something is played on it).
+    pub fn set_fallback_device(&self, device_id: Option<String>) {
+        *self.fallback_device.lock().unwrap_or_else(|e| e.into_inner()) = device_id;
+    }
+
+    fn fallback_device(&self) -> Option<String> {
+        self.fallback_device.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Loads the saved session from the default location.
@@ -449,9 +462,19 @@ impl Client {
                 track_uri,
             } => Some(json!({ "context_uri": context_uri, "offset": { "uri": track_uri } })),
         };
-        self.send(Method::PUT, "/me/player/play", &device_query(device_id), body)
-            .await
-            .map(drop)
+        let result = self
+            .send(Method::PUT, "/me/player/play", &device_query(device_id), body.clone())
+            .await;
+        // "No active device" is a 404. With a fallback device, play there instead.
+        if let (Err(Error::Api { status: 404, .. }), None, Some(fallback)) =
+            (&result, device_id, self.fallback_device())
+        {
+            return self
+                .send(Method::PUT, "/me/player/play", &device_query(Some(&fallback)), body)
+                .await
+                .map(drop);
+        }
+        result.map(drop)
     }
 
     pub async fn pause(&self, device_id: Option<&str>) -> Result<()> {
