@@ -95,7 +95,7 @@ For daily use build the release version once. It has the app icon, no console wi
 
 ```powershell
 cargo build --release --features gui
-.	argetelease\cr1tify-gui.exe
+.\target\release\cr1tify-gui.exe
 ```
 
 Notices ("Built-in player ready", errors) appear as a small pill above the player bar and fade out after a few seconds; a click dismisses them.
