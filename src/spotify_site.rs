@@ -1,0 +1,261 @@
+//! Spotify's own playlists (Discover Weekly, Daily Mixes, Release Radar, "Your Top Songs"):
+//! since late 2024 the official Web API does not hand their songs to apps. The web player of
+//! Spotify still gets them, so the window can open `open.spotify.com` in a web view of its
+//! own, where the user logs in as in any browser. The real web player runs unchanged; a small
+//! script only reads the token the page itself uses for its requests (like a browser
+//! extension would) and the playlists the library of the page shows. With that token the
+//! songs are read with the normal Web API calls and can be copied into a playlist of the user.
+//!
+//! This is not an official use: Spotify's terms do not allow it, so it is off until the user
+//! switches it on. The token is only kept in memory, nothing is decrypted, and the audio still
+//! comes from the player of the window.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Deserialize;
+
+use crate::auth::{Session, Token};
+use crate::client::Client;
+use crate::error::Result;
+use crate::models::{Playlist, Track};
+
+/// The page that holds the library and the web player.
+pub const SITE_URL: &str = "https://open.spotify.com";
+/// The host the messages of the script are accepted from.
+pub const SITE_HOST: &str = "open.spotify.com";
+/// Spotify's own playlists have ids that start like this.
+const MADE_PREFIX: &str = "37i9dQZ";
+/// How many pages of 50 the list of playlists reads, at most.
+const MAX_PAGES: u32 = 8;
+/// How many songs a copy takes, at most.
+const MAX_SONGS: u32 = 300;
+
+/// Runs on every page of the view before the page's own scripts. It reports each bearer token
+/// the page sends to Spotify, and every 4 seconds the playlists of Spotify the page shows.
+pub const SCRIPT: &str = r#"(() => {
+  if (window.__cr1tify) return;
+  window.__cr1tify = true;
+  const post = o => { try { window.ipc.postMessage(JSON.stringify(o)); } catch (e) {} };
+  const ours = u => /spotify\.com|spotify\.net|spclient|scdn\.co/i.test(String(u || ''));
+  let last = '';
+  const grab = (url, v) => {
+    if (typeof v === 'string' && /^Bearer /i.test(v) && v.length > 40 && v !== last && ours(url)) {
+      last = v;
+      post({ type: 'token', token: v.slice(7) });
+    }
+  };
+  const header = (url, h) => {
+    if (!h) return;
+    if (typeof Headers !== 'undefined' && h instanceof Headers) { grab(url, h.get('authorization')); return; }
+    if (Array.isArray(h)) { h.forEach(p => { if (String(p[0]).toLowerCase() === 'authorization') grab(url, p[1]); }); return; }
+    for (const k in h) { if (k.toLowerCase() === 'authorization') grab(url, h[k]); }
+  };
+  const realFetch = window.fetch;
+  window.fetch = function (input, init) {
+    try {
+      const url = typeof input === 'string' ? input : (input && input.url);
+      header(url, (init && init.headers) || (input && input.headers));
+    } catch (e) {}
+    return realFetch.apply(this, arguments);
+  };
+  const realOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (m, url) { this.__cr1url = url; return realOpen.apply(this, arguments); };
+  const realSet = XMLHttpRequest.prototype.setRequestHeader;
+  XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+    try { if (String(k).toLowerCase() === 'authorization') grab(this.__cr1url, v); } catch (e) {}
+    return realSet.apply(this, arguments);
+  };
+  setInterval(() => {
+    const seen = {};
+    document.querySelectorAll('a[href*="/playlist/"]').forEach(a => {
+      const m = /\/playlist\/([A-Za-z0-9]+)/.exec(a.getAttribute('href') || '');
+      if (!m || !m[1].startsWith('__PREFIX__')) return;
+      const name = (a.getAttribute('aria-label') || a.getAttribute('title') || a.textContent || '').trim();
+      if (!seen[m[1]]) seen[m[1]] = name;
+    });
+    const lists = Object.keys(seen).map(id => ({ id, name: seen[id] }));
+    if (lists.length) post({ type: 'library', lists });
+  }, 4000);
+})();"#;
+
+/// The script with the id prefix put in.
+pub fn script() -> String {
+    SCRIPT.replace("__PREFIX__", MADE_PREFIX)
+}
+
+/// What the script reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SiteMsg {
+    Token(String),
+    Library(Vec<Entry>),
+}
+
+/// A playlist of Spotify's own.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Entry {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+struct Raw {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    lists: Vec<Entry>,
+}
+
+/// Reads one message of the script. Anything else is ignored.
+pub fn parse(body: &str) -> Option<SiteMsg> {
+    let raw: Raw = serde_json::from_str(body).ok()?;
+    match raw.kind.as_str() {
+        "token" => raw.token.filter(|t| t.len() > 20 && !t.contains(char::is_whitespace)).map(SiteMsg::Token),
+        "library" => {
+            let lists: Vec<Entry> = raw
+                .lists
+                .into_iter()
+                .filter(|e| e.id.starts_with(MADE_PREFIX) && e.id.chars().all(|c| c.is_ascii_alphanumeric()))
+                .collect();
+            (!lists.is_empty()).then_some(SiteMsg::Library(lists))
+        }
+        _ => None,
+    }
+}
+
+/// A client that reads with the token of the web player. It cannot refresh the token: the
+/// page sends a fresh one now and then and the window builds a new client from it.
+pub fn site_client(token: &str) -> Client {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let session = Session {
+        client_id: "web-player".into(),
+        redirect_uri: String::new(),
+        token: Token { access_token: token.to_owned(), refresh_token: None, expires_at: now + 3000, scope: String::new() },
+    };
+    Client::new(session, None)
+}
+
+/// Spotify's own playlists the account has in its library, from the API with the web token.
+pub async fn made_for_you(client: &Client) -> Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    for page in 0..MAX_PAGES {
+        let items = client.my_playlists(50, page * 50).await?;
+        let last = items.items.len() < 50;
+        out.extend(items.items.into_iter().filter_map(made_by_spotify));
+        if last {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn made_by_spotify(p: Playlist) -> Option<Entry> {
+    let owner_is_spotify = p.owner.as_ref().is_some_and(|o| o.id == "spotify");
+    let id = p.id?;
+    (owner_is_spotify || id.starts_with(MADE_PREFIX)).then_some(Entry { id, name: p.name })
+}
+
+/// The songs of a playlist, up to a limit.
+pub async fn songs(client: &Client, id: &str) -> Result<Vec<Track>> {
+    let mut out = Vec::new();
+    let mut offset = 0;
+    while offset < MAX_SONGS {
+        let page = client.playlist_items(id, 100, offset).await?;
+        let got = page.items.len() as u32;
+        out.extend(page.items.into_iter().filter_map(|i| i.item).filter(|t| t.uri.starts_with("spotify:track:")));
+        if got < 100 {
+            break;
+        }
+        offset += got;
+    }
+    Ok(out)
+}
+
+/// Joins the playlists the API listed and the ones the page showed. The API's names win,
+/// the page fills in the rest; the order is the API's first.
+pub fn merge(api: Vec<Entry>, page: &[Entry]) -> Vec<Entry> {
+    let mut out = api;
+    for e in page {
+        match out.iter_mut().find(|o| o.id == e.id) {
+            Some(known) if known.name.trim().is_empty() => known.name = e.name.clone(),
+            Some(_) => {}
+            None => out.push(e.clone()),
+        }
+    }
+    for e in &mut out {
+        if e.name.trim().is_empty() {
+            e.name = "Playlist by Spotify".into();
+        }
+    }
+    out
+}
+
+/// The name of the copy: the list's name and the day, so each week has its own.
+pub fn copy_name(name: &str, day: u64) -> String {
+    let (y, m, d) = crate::history::civil_from_days(day as i64);
+    format!("{name} {y}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_script_messages_are_read_and_the_rest_is_ignored() {
+        let token = "BQD".to_owned() + &"x".repeat(60);
+        assert_eq!(parse(&format!(r#"{{"type":"token","token":"{token}"}}"#)), Some(SiteMsg::Token(token)));
+        assert_eq!(parse(r#"{"type":"token","token":"short"}"#), None);
+        assert_eq!(parse(r#"{"type":"token","token":"two words in here that make it long enough"}"#), None);
+        assert_eq!(parse("not json"), None);
+        assert_eq!(parse(r#"{"type":"other"}"#), None);
+        let lists = parse(r#"{"type":"library","lists":[{"id":"37i9dQZEVXcAbc","name":"Discover Weekly"},{"id":"abc123","name":"Mine"},{"id":"37i9dQZ/../x","name":"bad"}]}"#);
+        assert_eq!(lists, Some(SiteMsg::Library(vec![Entry { id: "37i9dQZEVXcAbc".into(), name: "Discover Weekly".into() }])));
+        assert_eq!(parse(r#"{"type":"library","lists":[]}"#), None);
+    }
+
+    #[test]
+    fn the_script_carries_the_prefix_and_no_placeholder() {
+        let s = script();
+        assert!(s.contains(MADE_PREFIX) && !s.contains("__PREFIX__"));
+    }
+
+    #[test]
+    fn api_and_page_lists_are_joined_once() {
+        let api = vec![Entry { id: "a".into(), name: "Discover Weekly".into() }, Entry { id: "b".into(), name: String::new() }];
+        let page = [Entry { id: "b".into(), name: "Daily Mix 1".into() }, Entry { id: "c".into(), name: String::new() }];
+        let merged = merge(api, &page);
+        assert_eq!(merged.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(merged[1].name, "Daily Mix 1");
+        assert_eq!(merged[2].name, "Playlist by Spotify");
+    }
+
+    #[test]
+    fn a_copy_is_named_after_the_day() {
+        assert_eq!(copy_name("Discover Weekly", 20_790), "Discover Weekly 2026-12-03");
+    }
+
+    #[test]
+    fn spotify_made_lists_are_told_by_owner_or_id() {
+        let list = |id: &str, owner: &str| Playlist {
+            id: Some(id.into()),
+            name: "n".into(),
+            uri: String::new(),
+            description: None,
+            owner: Some(crate::models::PlaylistOwner { id: owner.into(), display_name: None }),
+            tracks: None,
+            images: Vec::new(),
+        };
+        assert!(made_by_spotify(list("x1", "spotify")).is_some());
+        assert!(made_by_spotify(list("37i9dQZF1abc", "someone")).is_some());
+        assert!(made_by_spotify(list("x1", "someone")).is_none());
+    }
+
+    #[tokio::test]
+    async fn the_site_client_hands_out_the_page_token_and_cannot_refresh() {
+        let client = site_client("abc");
+        assert_eq!(client.token().await.unwrap(), "abc");
+        assert!(client.store().is_none());
+    }
+}

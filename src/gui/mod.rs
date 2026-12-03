@@ -31,6 +31,7 @@ mod queue_view;
 mod releases_view;
 mod quick_view;
 mod search_view;
+mod site_view;
 mod theme_import;
 mod stats_view;
 mod toast;
@@ -633,6 +634,8 @@ struct GuiApp {
     /// whether the program is really ending, and the tooltip the icon shows.
     keep_in_tray: bool,
     in_tray: bool,
+    /// Spotify's own playlists, read through the web player (see `site_view`).
+    site: site_view::Site,
     /// A notice for each new song while the window is hidden, and the song it was shown for.
     toast_songs: bool,
     toast_last: Option<String>,
@@ -826,6 +829,7 @@ impl GuiApp {
             viz_on: viz_view::load_on(),
             keep_in_tray: if cfg!(test) { true } else { tray::load_keep() },
             in_tray: false,
+            site: site_view::Site::new(),
             toast_songs: if cfg!(test) { true } else { tray::load_song_toast() },
             toast_last: None,
             quitting: false,
@@ -1008,6 +1012,7 @@ impl GuiApp {
 
     /// Takes in the answers that arrived and polls the playback now and then.
     fn pump(&mut self, ctx: &egui::Context) {
+        self.pump_site();
         // The sleep timer: pause when its time is up, and wake the window for it.
         if let Some(at) = self.sleep_at {
             let now = Instant::now();
@@ -1294,6 +1299,7 @@ impl GuiApp {
         }
         self.draw_picker(&ctx);
         self.draw_dedup(&ctx);
+        self.draw_site(&ctx);
         self.draw_changelog(&ctx);
         self.draw_quick(&ctx);
         self.draw_theme_import(&ctx);
@@ -2676,6 +2682,8 @@ impl GuiApp {
                 ui.add_space(8.0);
                 self.draw_update_settings(ui);
                 ui.add_space(8.0);
+                self.draw_site_settings(ui);
+                ui.add_space(8.0);
                 let mut keep = self.keep_in_tray;
                 if tray::AVAILABLE
                     && ui.checkbox(&mut keep, "Keep playing in the tray when the window closes").on_hover_text("The window hides and the icon in the tray brings it back. Quit is in the menu of the icon.").changed()
@@ -2886,6 +2894,7 @@ impl eframe::App for GuiApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.in_tray = false;
         self.start_player_view(frame);
+        self.start_site_view(frame, ui.ctx());
         self.draw(ui);
     }
 
@@ -3844,6 +3853,39 @@ mod tests {
         let out = run(&ctx, &mut gui, close());
         assert!(!commands(&out).contains(&Cmd::CancelClose));
         assert!(!gui.in_tray);
+    }
+
+    #[tokio::test]
+    async fn spotifys_own_playlists_stay_off_until_switched_on_and_draw_when_on() {
+        use crate::spotify_site::Entry;
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        // Off: the command only says what to do first.
+        gui.run_command(palette_view::Cmd::SpotifyLists);
+        assert!(!gui.site.connect_open && !gui.site.page_open);
+        assert!(gui.app.status.as_ref().is_some_and(|s| s.text.contains("Settings")));
+
+        // On, not connected yet: the login window opens.
+        gui.site.on = true;
+        gui.run_command(palette_view::Cmd::SpotifyLists);
+        assert!(gui.site.connect_open);
+        frame(&mut gui, &ctx);
+
+        // Connected: the list shows, the page's own names fill the gaps and a copy can start.
+        gui.site.connect_open = false;
+        gui.site.token = Some("t".repeat(50));
+        gui.site.scraped = vec![Entry { id: "37i9dQZ2".into(), name: "Daily Mix 2".into() }];
+        gui.site.tx.send(site_view::Answer::Lists(Ok(vec![Entry { id: "37i9dQZ1".into(), name: "Discover Weekly".into() }, Entry { id: "37i9dQZ2".into(), name: String::new() }]))).unwrap();
+        gui.run_command(palette_view::Cmd::SpotifyLists);
+        assert!(gui.site.page_open);
+        frame(&mut gui, &ctx);
+        assert_eq!(gui.site.lists.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Discover Weekly", "Daily Mix 2"]);
+        gui.site.tx.send(site_view::Answer::Failed("no".into())).unwrap();
+        frame(&mut gui, &ctx);
+        assert_eq!(gui.site.message.as_deref(), Some("no"));
+        gui.show_settings = true;
+        frame(&mut gui, &ctx);
     }
 
     #[tokio::test]

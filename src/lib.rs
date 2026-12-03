@@ -22,6 +22,7 @@ pub mod mixes;
 pub mod release_radar;
 pub mod rediscover;
 pub mod history;
+pub mod spotify_site;
 pub mod stats;
 pub mod models;
 pub mod playlist_sort;

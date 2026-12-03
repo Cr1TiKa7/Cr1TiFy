@@ -15,6 +15,8 @@ pub(super) enum Cmd {
     Mini,
     Stats,
     Releases,
+    /// The playlists Spotify makes for you, read through the web player.
+    SpotifyLists,
     /// Pauses after this many minutes, 0 turns the timer off.
     Sleep(u32),
     Lyrics,
@@ -111,6 +113,7 @@ impl GuiApp {
         add(Cmd::Mini, if self.mini { "Back to the full window" } else { "Switch to the mini player" });
         add(Cmd::Stats, "Open Stats and history");
         add(Cmd::Releases, "Open New releases of followed artists");
+        add(Cmd::SpotifyLists, "Spotify's own playlists (Discover Weekly, Daily Mixes)");
         match self.sleep_at {
             Some(at) => {
                 let left = at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60);
@@ -172,6 +175,7 @@ impl GuiApp {
             Cmd::Mini => self.toggle_mini(),
             Cmd::Stats => self.open_stats(),
             Cmd::Releases => self.open_releases(),
+            Cmd::SpotifyLists => self.open_site_page(),
             Cmd::Sleep(0) => {
                 self.sleep_at = None;
                 self.app.apply(Msg::Notice("Sleep timer is off".into()));

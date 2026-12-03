@@ -169,6 +169,12 @@ Now Playing draws bars along the bottom that follow the sound of the built-in pl
 
 The icon in the notification area shows the song that plays. A click brings the window back, the right-click menu has Show, Play / Pause, Next, Previous, the sleep timer (15, 30 or 60 minutes, or turn it off) and Quit. Closing the window hides it and the music plays on; Settings has "Keep playing in the tray when the window closes" to make the close button quit instead (kept in `gui-tray.txt`). While the window is hidden, each new song shows a Windows notice with the title, artists and album; Settings has a checkbox for that too (`gui-tray-songs.txt`).
 
+### Spotify's own playlists (experimental)
+
+Discover Weekly, the Daily Mixes, Release Radar and "Your Top Songs" are not given to apps by the official Web API any more. With "Read the playlists Spotify makes for me" in Settings the window opens the web player of Spotify (`open.spotify.com`) in a web view of its own, where you log in as in any browser. The page itself runs unchanged; a small script only reads the token the page uses for its requests and the playlists of Spotify its library shows. With that token the songs are read through the normal Web API calls, and "Save a copy" makes a private playlist of your own from them (named with the day, so every week has its own). The command palette has "Spotify's own playlists". The login stays in `spotify-site-profile` in the config folder, the token is only kept in memory and nothing is decrypted: the audio still comes from the built-in player.
+
+This is not an official use and Spotify's terms do not allow it, so it is off until you switch it on, and it can stop working whenever Spotify changes its web player. The web view shows up as one more device ("Web Player") while it is open.
+
 ### Media keys and sleep timer
 
 The play/pause, next and previous keys of the keyboard control the window while it is in the background (a global hotkey; a key another program already holds stays with that program). The command palette has "Sleep timer" entries (15, 30 or 60 minutes): the music pauses when the time is up, and the same entry turns the timer off.
