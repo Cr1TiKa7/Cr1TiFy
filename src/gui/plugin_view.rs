@@ -17,12 +17,16 @@ pub(super) struct Plugins {
     pub problems: HashMap<String, String>,
     /// What the plugins were told last, to send only changes.
     pub told: (Option<String>, bool),
+    /// The volume and the queue they were told, and where the song was when last looked at.
+    pub told_volume: Option<u32>,
+    pub told_queue: Vec<String>,
+    pub seen: Option<(String, u64, Instant, bool)>,
 }
 
 impl Plugins {
     /// The plugins on disk. In tests nothing is read or started.
     pub(super) fn load() -> Self {
-        let mut p = Plugins { host: plugins::Host::default(), list: Vec::new(), enabled: Vec::new(), problems: HashMap::new(), told: (None, false) };
+        let mut p = Plugins { host: plugins::Host::default(), list: Vec::new(), enabled: Vec::new(), problems: HashMap::new(), told: (None, false), told_volume: None, told_queue: Vec::new(), seen: None };
         if cfg!(test) {
             return p;
         }
@@ -39,6 +43,10 @@ impl Plugins {
         }
         p
     }
+}
+
+fn uri_of(track: Option<&crate::models::Track>) -> Option<String> {
+    track.map(|t| t.uri.clone())
 }
 
 fn describe(permissions: &[String]) -> String {
@@ -98,6 +106,42 @@ impl GuiApp {
             self.plugins.host.broadcast(&plugins::playback_event(playing, self.app.volume()));
             self.plugins.told.1 = playing;
         }
+        if self.plugins.host.any_running() {
+            self.tell_plugins_more(uri_of(self.app.current_track()), playing);
+        }
+    }
+
+    /// The events for volume, seeking and the queue.
+    fn tell_plugins_more(&mut self, uri: Option<String>, playing: bool) {
+        let volume = self.app.volume();
+        if volume != self.plugins.told_volume {
+            if let Some(percent) = volume {
+                self.plugins.host.broadcast(&plugins::volume_event(percent));
+            }
+            self.plugins.told_volume = volume;
+        }
+        let queue: Vec<crate::models::Track> = self.app.queue.as_ref().map(|q| q.queue.iter().take(plugins::QUEUE_EVENT_TRACKS).cloned().collect()).unwrap_or_default();
+        let queue_uris: Vec<String> = queue.iter().map(|t| t.uri.clone()).collect();
+        if queue_uris != self.plugins.told_queue {
+            self.plugins.host.broadcast(&plugins::queue_event(&queue));
+            self.plugins.told_queue = queue_uris;
+        }
+        // A seek is a position far from where playing on from the last look would be.
+        let position = self.app.progress_ms();
+        let now = Instant::now();
+        if let Some(uri) = uri {
+            if let Some((seen_uri, seen_at_ms, seen_at, was_playing)) = &self.plugins.seen
+                && *seen_uri == uri
+            {
+                let expected = seen_at_ms + if *was_playing { seen_at.elapsed().as_millis() as u64 } else { 0 };
+                if plugins::is_seek(expected, position) {
+                    self.plugins.host.broadcast(&plugins::seek_event(position));
+                }
+            }
+            self.plugins.seen = Some((uri, position, now, playing));
+        } else {
+            self.plugins.seen = None;
+        }
     }
 
     fn plugin_request(&mut self, request: Request) {
@@ -131,6 +175,9 @@ impl GuiApp {
                 let track = self.app.current_track().cloned();
                 self.plugins.host.send(id, &plugins::track_event(track.as_ref()));
                 self.plugins.host.send(id, &plugins::playback_event(self.app.is_playing(), self.app.volume()));
+                if let Some(percent) = self.app.volume() {
+                    self.plugins.host.send(id, &plugins::volume_event(percent));
+                }
             }
             Err(e) => {
                 self.plugins.problems.insert(id.to_owned(), e);

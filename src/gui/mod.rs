@@ -633,6 +633,9 @@ struct GuiApp {
     /// whether the program is really ending, and the tooltip the icon shows.
     keep_in_tray: bool,
     in_tray: bool,
+    /// A notice for each new song while the window is hidden, and the song it was shown for.
+    toast_songs: bool,
+    toast_last: Option<String>,
     quitting: bool,
     tray_started: bool,
     tray_tip: String,
@@ -823,6 +826,8 @@ impl GuiApp {
             viz_on: viz_view::load_on(),
             keep_in_tray: if cfg!(test) { true } else { tray::load_keep() },
             in_tray: false,
+            toast_songs: if cfg!(test) { true } else { tray::load_song_toast() },
+            toast_last: None,
             quitting: false,
             tray_started: false,
             tray_tip: String::new(),
@@ -1058,7 +1063,7 @@ impl GuiApp {
                     let before = self.app.current_track().map(|t| t.uri.clone());
                     self.app.apply(other);
                     // The open queue shifts when the track changes.
-                    if (self.app.tab == Tab::Queue || self.show_queue) && self.app.current_track().map(|t| t.uri.clone()) != before {
+                    if (self.app.tab == Tab::Queue || self.show_queue || self.plugins.host.any_running()) && self.app.current_track().map(|t| t.uri.clone()) != before {
                         self.run(vec![Action::LoadQueue]);
                     }
                     if let Some(url) = self.app.take_cover_request() {
@@ -2678,6 +2683,13 @@ impl GuiApp {
                     self.keep_in_tray = keep;
                     tray::save_keep(keep);
                 }
+                let mut songs = self.toast_songs;
+                if tray::AVAILABLE
+                    && ui.checkbox(&mut songs, "Show a notice for each new song while the window is hidden").changed()
+                {
+                    self.toast_songs = songs;
+                    tray::save_song_toast(songs);
+                }
                 ui.add_space(8.0);
                 let mut notify = self.notify_releases;
                 let hint = "A notice, also from Windows, when an artist you follow has a new release. It is checked once a day.";
@@ -3806,6 +3818,19 @@ mod tests {
         gui.tx.send(Msg::Notice("while hidden".into())).unwrap();
         run(&ctx, &mut gui, egui::RawInput::default());
         assert!(gui.rx.try_recv().is_err(), "a hidden window still reads what arrives");
+
+        // The sleep timer of the menu starts and stops the timer of the window.
+        tray::push(tray::Cmd::Sleep(30));
+        run(&ctx, &mut gui, egui::RawInput::default());
+        assert!(gui.sleep_at.is_some());
+        tray::push(tray::Cmd::Sleep(0));
+        run(&ctx, &mut gui, egui::RawInput::default());
+        assert!(gui.sleep_at.is_none());
+
+        // A new song while hidden gets a notice with the artists and the album.
+        let (title, line) = tray::song_notice(&track("n"));
+        assert_eq!(title, track("n").name);
+        assert!(line.starts_with(&track("n").artist_names()));
 
         // "Quit" and the setting really close it.
         gui.in_tray = false;

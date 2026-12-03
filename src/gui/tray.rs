@@ -4,6 +4,7 @@
 //! way as the media keys, "Show" and "Quit" are put in a small queue the window reads.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use eframe::egui;
@@ -17,10 +18,14 @@ use crate::tui::app::Msg;
 pub enum Cmd {
     Show,
     Quit,
+    /// Start the sleep timer for this many minutes, 0 turns it off.
+    Sleep(u32),
 }
 
 static PENDING: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
 static TIP: Mutex<String> = Mutex::new(String::new());
+/// The minutes the sleep timer has left, 0 when it is off, for the menu of the icon.
+static SLEEP_LEFT: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn push(cmd: Cmd) {
     if let Ok(mut q) = PENDING.lock() {
@@ -60,25 +65,57 @@ pub fn remove() {
     win::remove();
 }
 
-fn file() -> Option<std::path::PathBuf> {
-    crate::equalizer::config_dir().map(|d| d.join("gui-tray.txt"))
+/// Tells the menu of the icon how long the sleep timer has left.
+pub fn set_sleep_left(minutes: u32) {
+    SLEEP_LEFT.store(minutes, Ordering::Relaxed);
 }
 
-/// Whether closing the window keeps the program in the tray (it does, until switched off).
-pub(super) fn load_keep() -> bool {
-    file().and_then(|p| std::fs::read_to_string(p).ok()).is_none_or(|t| t.trim() != "off")
+fn file(name: &str) -> Option<std::path::PathBuf> {
+    crate::equalizer::config_dir().map(|d| d.join(name))
 }
 
-pub(super) fn save_keep(on: bool) {
+fn load_flag(name: &str) -> bool {
+    file(name).and_then(|p| std::fs::read_to_string(p).ok()).is_none_or(|t| t.trim() != "off")
+}
+
+fn save_flag(name: &str, on: bool) {
     if cfg!(test) {
         return;
     }
-    if let Some(path) = file() {
+    if let Some(path) = file(name) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let _ = std::fs::write(path, if on { "on" } else { "off" });
     }
+}
+
+/// Whether closing the window keeps the program in the tray (it does, until switched off).
+pub(super) fn load_keep() -> bool {
+    load_flag("gui-tray.txt")
+}
+
+pub(super) fn save_keep(on: bool) {
+    save_flag("gui-tray.txt", on);
+}
+
+/// Whether a new song shows a notice while the window is hidden (it does, until switched off).
+pub(super) fn load_song_toast() -> bool {
+    load_flag("gui-tray-songs.txt")
+}
+
+pub(super) fn save_song_toast(on: bool) {
+    save_flag("gui-tray-songs.txt", on);
+}
+
+/// The notice for a song that starts while the window is hidden: its title and a line with
+/// the artists and the album.
+pub(super) fn song_notice(track: &crate::models::Track) -> (String, String) {
+    let line = match track.album.as_ref().map(|a| a.name.as_str()).filter(|a| !a.is_empty()) {
+        Some(album) => format!("{} - {album}", track.artist_names()),
+        None => track.artist_names(),
+    };
+    (track.name.clone(), line)
 }
 
 /// The tooltip of the icon for the song that plays.
@@ -105,6 +142,7 @@ impl GuiApp {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+                Cmd::Sleep(minutes) => self.run_command(palette_view::Cmd::Sleep(minutes)),
             }
         }
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -116,6 +154,21 @@ impl GuiApp {
             // No frame is drawn, so what the frame normally does for the player is done here.
             self.pump(ctx);
             ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        let left = self.sleep_at.map_or(0, |at| at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60) as u32);
+        set_sleep_left(left);
+        let uri = self.app.current_track().map(|t| t.uri.clone());
+        if uri != self.toast_last {
+            if self.in_tray
+                && self.toast_songs
+                && self.app.is_playing()
+                && !cfg!(test)
+                && let Some(track) = self.app.current_track()
+            {
+                let (title, body) = song_notice(track);
+                toast::show(title, body);
+            }
+            self.toast_last = uri;
         }
         let tip = tooltip_for(self.app.current_track());
         if tip != self.tray_tip {
@@ -167,6 +220,9 @@ mod win {
     const NEXT: usize = 3;
     const PREVIOUS: usize = 4;
     const QUIT: usize = 5;
+    const SLEEP_OFF: usize = 10;
+    /// The ids of the sleep timer choices, their minutes in the same order.
+    const SLEEP_IDS: [(usize, u32); 3] = [(11, 15), (12, 30), (13, 60)];
 
     pub static ADDED: AtomicBool = AtomicBool::new(false);
     static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -250,11 +306,19 @@ mod win {
         // SAFETY: a popup menu made and thrown away on this thread.
         unsafe {
             let menu = CreatePopupMenu();
-            for (id, text) in [(SHOW, "Show Cr1TiFy"), (0, ""), (PLAY, "Play / Pause"), (NEXT, "Next"), (PREVIOUS, "Previous"), (0, ""), (QUIT, "Quit")] {
+            let left = SLEEP_LEFT.load(Ordering::Relaxed);
+            let mut items = vec![(SHOW, "Show Cr1TiFy".to_owned()), (0, String::new()), (PLAY, "Play / Pause".into()), (NEXT, "Next".into()), (PREVIOUS, "Previous".into()), (0, String::new())];
+            if left > 0 {
+                items.push((SLEEP_OFF, format!("Sleep timer: turn off ({left} min left)")));
+            } else {
+                items.extend(SLEEP_IDS.iter().map(|(id, minutes)| (*id, format!("Sleep timer: pause in {minutes} minutes"))));
+            }
+            items.extend([(0, String::new()), (QUIT, "Quit".into())]);
+            for (id, text) in items {
                 if id == 0 {
                     AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 } else {
-                    AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr());
+                    AppendMenuW(menu, MF_STRING, id, wide(&text).as_ptr());
                 }
             }
             let mut at = POINT { x: 0, y: 0 };
@@ -276,7 +340,16 @@ mod win {
                     push(Cmd::Quit);
                     wake();
                 }
-                _ => {}
+                SLEEP_OFF => {
+                    push(Cmd::Sleep(0));
+                    wake();
+                }
+                other => {
+                    if let Some((_, minutes)) = SLEEP_IDS.iter().find(|(id, _)| *id == other) {
+                        push(Cmd::Sleep(*minutes));
+                        wake();
+                    }
+                }
             }
         }
     }

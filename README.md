@@ -167,7 +167,7 @@ Now Playing draws bars along the bottom that follow the sound of the built-in pl
 
 ### Tray icon
 
-The icon in the notification area shows the song that plays. A click brings the window back, the right-click menu has Show, Play / Pause, Next, Previous and Quit. Closing the window hides it and the music plays on; Settings has "Keep playing in the tray when the window closes" to make the close button quit instead (kept in `gui-tray.txt`).
+The icon in the notification area shows the song that plays. A click brings the window back, the right-click menu has Show, Play / Pause, Next, Previous, the sleep timer (15, 30 or 60 minutes, or turn it off) and Quit. Closing the window hides it and the music plays on; Settings has "Keep playing in the tray when the window closes" to make the close button quit instead (kept in `gui-tray.txt`). While the window is hidden, each new song shows a Windows notice with the title, artists and album; Settings has a checkbox for that too (`gui-tray-songs.txt`).
 
 ### Media keys and sleep timer
 
@@ -226,7 +226,7 @@ Plugins extend the window with small programs of your own, in any language. A pl
 
 Plugins are off until you switch them on in Settings. A plugin is a program that runs with your user rights, so switch on only plugins you trust; the `permissions` only limit what the window does when a plugin asks, they are not a sandbox. The window starts the program in the plugin's folder, writes events to its stdin and reads requests from its stdout, one JSON object per line (what the plugin prints on stderr goes to the console). A program that ends is not restarted.
 
-Window to plugin: `{"type":"hello","protocol":1,"version":"0.2.0"}` once at the start, `{"type":"track","uri":..,"name":..,"artists":[..],"album":..,"duration_ms":..,"image":..}` when the song changes (all `null` when nothing plays), `{"type":"playback","playing":true,"volume":50}` when play or pause changes, `{"type":"command","id":"clear"}` when its command is picked in the command palette, and `{"type":"quit"}` before the plugin is stopped.
+Window to plugin: `{"type":"hello","protocol":1,"version":"0.2.0"}` once at the start, `{"type":"track","uri":..,"name":..,"artists":[..],"album":..,"duration_ms":..,"image":..}` when the song changes (all `null` when nothing plays), `{"type":"playback","playing":true,"volume":50}` when play or pause changes, `{"type":"volume","percent":50}` when the volume changes, `{"type":"seek","position_ms":90000}` when the position jumps by more than 2.5 seconds from where it should be, `{"type":"queue","tracks":[{"uri":..,"name":..,"artists":[..]}]}` with the next 20 songs when the queue changes (while a plugin runs the window loads the queue at each new song), `{"type":"command","id":"clear"}` when its command is picked in the command palette, and `{"type":"quit"}` before the plugin is stopped.
 
 Plugin to window: `{"type":"toast","text":"..."}` shows a notice (always allowed). With the permission `playback`: `{"type":"play"}`, `pause`, `next`, `previous` and `{"type":"volume","percent":40}`. With `queue`: `{"type":"queue","uri":"spotify:track:..."}`. Lines that are not understood or not allowed are printed to the console and skipped, and a plugin may do a handful of player requests per frame.
 

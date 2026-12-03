@@ -24,6 +24,10 @@
 //! `{"type":"track","uri":..,"name":..,"artists":[..],"album":..,"duration_ms":..,"image":..}`
 //! when the song changes (`null` fields when nothing plays),
 //! `{"type":"playback","playing":true,"volume":50}` when play or pause changes,
+//! `{"type":"volume","percent":50}` when the volume changes,
+//! `{"type":"seek","position_ms":90000}` when the position jumps (the user seeked),
+//! `{"type":"queue","tracks":[{"uri":..,"name":..,"artists":[..]}]}` (the next songs, at most 20)
+//! when the queue changes,
 //! `{"type":"command","id":"clear"}` when its command is picked in the command palette and
 //! `{"type":"quit"}` before it is stopped.
 //!
@@ -382,6 +386,11 @@ impl Host {
     }
 
     /// The commands of the running plugins: (plugin id, plugin name, command id, title).
+    /// Whether any plugin runs.
+    pub fn any_running(&self) -> bool {
+        !self.running.is_empty()
+    }
+
     pub fn commands(&self) -> Vec<(String, String, String, String)> {
         let mut out: Vec<_> = self
             .running
@@ -411,6 +420,34 @@ pub fn track_event(track: Option<&crate::models::Track>) -> Value {
 
 pub fn playback_event(playing: bool, volume: Option<u32>) -> Value {
     json!({ "type": "playback", "playing": playing, "volume": volume })
+}
+
+/// How many songs of the queue a `queue` event carries.
+pub const QUEUE_EVENT_TRACKS: usize = 20;
+/// How far the position may be from where it should be before it counts as a seek.
+const SEEK_JUMP_MS: u64 = 2500;
+
+pub fn volume_event(percent: u32) -> Value {
+    json!({ "type": "volume", "percent": percent })
+}
+
+pub fn seek_event(position_ms: u64) -> Value {
+    json!({ "type": "seek", "position_ms": position_ms })
+}
+
+/// The next songs of the queue.
+pub fn queue_event(tracks: &[crate::models::Track]) -> Value {
+    let tracks: Vec<Value> = tracks
+        .iter()
+        .take(QUEUE_EVENT_TRACKS)
+        .map(|t| json!({ "uri": t.uri, "name": t.name, "artists": t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>() }))
+        .collect();
+    json!({ "type": "queue", "tracks": tracks })
+}
+
+/// Whether the position is somewhere other than where playing on from `expected_ms` leads.
+pub fn is_seek(expected_ms: u64, actual_ms: u64) -> bool {
+    expected_ms.abs_diff(actual_ms) > SEEK_JUMP_MS
 }
 
 pub fn command_event(id: &str) -> Value {
@@ -507,6 +544,10 @@ mod tests {
         assert_eq!(track_event(None)["uri"], Value::Null);
         assert_eq!(playback_event(true, Some(40)), json!({ "type": "playback", "playing": true, "volume": 40 }));
         assert_eq!(command_event("c"), json!({ "type": "command", "id": "c" }));
+        assert_eq!(volume_event(30), json!({ "type": "volume", "percent": 30 }));
+        assert_eq!(seek_event(1500), json!({ "type": "seek", "position_ms": 1500 }));
+        assert_eq!(queue_event(&[]), json!({ "type": "queue", "tracks": [] }));
+        assert!(!is_seek(10_000, 11_900) && is_seek(10_000, 30_000) && is_seek(30_000, 10_000));
     }
 
     /// A plugin that answers the hello with a toast and a refused request, then waits for the
