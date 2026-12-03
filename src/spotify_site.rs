@@ -78,7 +78,9 @@ pub const SCRIPT: &str = r#"(() => {
   const grab = (url, v) => {
     if (typeof v === 'string' && /^Bearer /i.test(v) && v.length > 40 && v !== last && ours(url)) {
       last = v;
-      post({ type: 'token', token: v.slice(7) });
+      let host = '';
+      try { host = new URL(String(url), location.href).host; } catch (e) {}
+      post({ type: 'token', token: v.slice(7), host });
     }
   };
   const header = (url, h) => {
@@ -132,7 +134,8 @@ pub fn script() -> String {
 /// What the script reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SiteMsg {
-    Token(String),
+    /// A bearer token the page sent, and the host it sent it to.
+    Token { token: String, host: String },
     Library(Vec<Entry>),
     /// A line about the page: its address, state and the last error it had.
     Info(String),
@@ -153,6 +156,8 @@ struct Raw {
     #[serde(default)]
     token: Option<String>,
     #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
     lists: Vec<Entry>,
     #[serde(default)]
     text: Option<String>,
@@ -162,7 +167,10 @@ struct Raw {
 pub fn parse(body: &str) -> Option<SiteMsg> {
     let raw: Raw = serde_json::from_str(body).ok()?;
     match raw.kind.as_str() {
-        "token" => raw.token.filter(|t| t.len() > 20 && !t.contains(char::is_whitespace)).map(SiteMsg::Token),
+        "token" => raw
+            .token
+            .filter(|t| t.len() > 20 && !t.contains(char::is_whitespace))
+            .map(|token| SiteMsg::Token { token, host: raw.host.unwrap_or_default().chars().take(60).collect() }),
         "library" => {
             let lists: Vec<Entry> = raw
                 .lists
@@ -186,6 +194,31 @@ pub fn site_client(token: &str) -> Client {
         token: Token { access_token: token.to_owned(), refresh_token: None, expires_at: now + 3000, scope: String::new() },
     };
     Client::new(session, None)
+}
+
+/// The first of the tokens the page used that an account stands behind. The page sends more
+/// than one (also one of a visitor who is not logged in, and ones for its own servers), so
+/// each is tried with `/me`. `candidates` are (host, token), the newest first. When none
+/// works the error says what each of them got.
+pub async fn working_client(candidates: &[(String, String)]) -> std::result::Result<Client, String> {
+    working_client_at(candidates, crate::client::API_BASE).await
+}
+
+/// [`working_client`] against another API address, for tests.
+pub async fn working_client_at(candidates: &[(String, String)], api_base: &str) -> std::result::Result<Client, String> {
+    let mut notes = Vec::new();
+    for (host, token) in candidates {
+        let client = site_client(token).with_base_urls(api_base, format!("{api_base}/token"));
+        match client.me().await {
+            Ok(_) => return Ok(client),
+            Err(Error::RateLimited(wait)) => notes.push(format!("{host}: rate limited, retry after {wait:?}")),
+            Err(e) => notes.push(format!("{}: {}", if host.is_empty() { "?" } else { host }, e.to_string().chars().take(70).collect::<String>())),
+        }
+    }
+    if candidates.is_empty() {
+        return Err("the page has not sent a token yet".into());
+    }
+    Err(notes.join("; "))
 }
 
 /// Spotify's own playlists the account has in its library, from the API with the web token.
@@ -329,7 +362,11 @@ mod tests {
     #[test]
     fn the_script_messages_are_read_and_the_rest_is_ignored() {
         let token = "BQD".to_owned() + &"x".repeat(60);
-        assert_eq!(parse(&format!(r#"{{"type":"token","token":"{token}"}}"#)), Some(SiteMsg::Token(token)));
+        assert_eq!(
+            parse(&format!(r#"{{"type":"token","token":"{token}","host":"api-partner.spotify.com"}}"#)),
+            Some(SiteMsg::Token { token: token.clone(), host: "api-partner.spotify.com".into() })
+        );
+        assert_eq!(parse(&format!(r#"{{"type":"token","token":"{token}"}}"#)), Some(SiteMsg::Token { token, host: String::new() }));
         assert_eq!(parse(r#"{"type":"token","token":"short"}"#), None);
         assert_eq!(parse(r#"{"type":"token","token":"two words in here that make it long enough"}"#), None);
         assert_eq!(parse("not json"), None);

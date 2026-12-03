@@ -400,3 +400,21 @@ async fn a_mirror_of_a_list_by_spotify_is_made_once_updated_and_made_again_when_
     spotify_site::mirror(&site, &own, &entry, &mut sync).await.unwrap();
     assert_eq!(sync.copies.get("37i9dQZ1").map(String::as_str), Some("mine2"));
 }
+
+#[tokio::test]
+async fn of_the_tokens_the_page_sent_the_first_with_an_account_is_used() {
+    use cr1tify::spotify_site;
+    // The newest token has no account behind it (401), the older one has.
+    let (base, seen) = mock_server(vec![(401, r#"{"error":{"message":"Invalid access token"}}"#), (200, r#"{"id":"u1"}"#)]).await;
+    let tokens = [("api-partner.spotify.com".to_owned(), "anonymous-token".to_owned()), ("spclient.wg.spotify.com".to_owned(), "user-token".to_owned())];
+    let client = spotify_site::working_client_at(&tokens, &base).await.unwrap();
+    assert_eq!(client.token().await.unwrap(), "user-token");
+    assert!(seen.lock().unwrap()[1].to_lowercase().contains("authorization: bearer user-token"));
+
+    // None works: the error says what each got.
+    let (base, _) = mock_server(vec![(401, r#"{"error":{"message":"Invalid access token"}}"#)]).await;
+    let only = [("api-partner.spotify.com".to_owned(), "anonymous-token".to_owned())];
+    let err = spotify_site::working_client_at(&only, &base).await.err().unwrap();
+    assert!(err.contains("api-partner.spotify.com"), "{err}");
+    assert!(spotify_site::working_client_at(&[], &base).await.err().is_some_and(|e| e.contains("not sent a token")));
+}

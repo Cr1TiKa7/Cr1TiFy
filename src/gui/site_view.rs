@@ -26,6 +26,8 @@ pub(super) struct Site {
     pub(super) msg_rx: std_mpsc::Receiver<SiteMsg>,
     /// The token of the web player, only kept in memory.
     pub(super) token: Option<String>,
+    /// Every token the page used, (host, token), the newest first.
+    pub(super) candidates: Vec<(String, String)>,
     pub(super) scraped: Vec<Entry>,
     /// How many playlists the account has and how many of them are by Spotify.
     pub(super) seen: (usize, usize),
@@ -115,6 +117,7 @@ impl Site {
             msg_tx,
             msg_rx,
             token: None,
+            candidates: Vec::new(),
             scraped: Vec::new(),
             seen: (0, 0),
             info: String::new(),
@@ -201,8 +204,11 @@ impl GuiApp {
     pub(super) fn pump_site(&mut self) {
         while let Ok(msg) = self.site.msg_rx.try_recv() {
             match msg {
-                SiteMsg::Token(token) => {
+                SiteMsg::Token { token, host } => {
                     let first = self.site.token.is_none();
+                    self.site.candidates.retain(|(_, t)| *t != token);
+                    self.site.candidates.insert(0, (host, token.clone()));
+                    self.site.candidates.truncate(6);
                     self.site.token = Some(token);
                     self.site.token_at = Some(Instant::now());
                     // Only the first token closes the login: later ones come while the user looks
@@ -231,8 +237,8 @@ impl GuiApp {
                         }
                         Err(e) => {
                             // The page's own library may still know the lists, they stay.
-                            self.site.message = Some(if e == "not_logged_in" {
-                                "The web player is not logged in to your account yet. Use \"Show the web player\" and \"Go to the login page\" and log in there.".to_owned()
+                            self.site.message = Some(if let Some(notes) = e.strip_prefix("no_account: ") {
+                                format!("None of the tokens of the web player works for your account yet ({notes}). Use \"Show the web player\" and log in there, then Reload.")
                             } else if e.starts_with("rate limited") {
                                 format!("Spotify limits the requests for now ({e}). The lists below are from the web player's library; try Reload later.")
                             } else {
@@ -278,17 +284,17 @@ impl GuiApp {
     }
 
     fn load_site_lists(&mut self) {
-        let Some(token) = self.site.token.clone() else { return };
+        if self.site.token.is_none() {
+            return;
+        }
         self.site.loading = true;
         let tx = self.site.tx.clone();
+        let candidates = self.site.candidates.clone();
         tokio::spawn(async move {
-            let client = spotify_site::site_client(&token);
-            // The web player also hands a token to visitors who are not logged in: it has no
-            // account behind it, which shows right here.
-            let result = match client.me().await {
-                Ok(_) => spotify_site::made_for_you(&client).await.map_err(|e| e.to_string()),
-                Err(crate::error::Error::RateLimited(wait)) => Err(format!("rate limited, retry after {wait:?}")),
-                Err(_) => Err("not_logged_in".to_owned()),
+            // The page sends more than one token, only one of them has an account behind it.
+            let result = match spotify_site::working_client(&candidates).await {
+                Ok(client) => spotify_site::made_for_you(&client).await.map_err(|e| e.to_string()),
+                Err(notes) => Err(format!("no_account: {notes}")),
             };
             let _ = tx.send(Answer::Lists(result));
         });
@@ -316,10 +322,10 @@ impl GuiApp {
 
     /// Makes or updates one playlist of the user for each wanted list of Spotify.
     pub(super) fn start_sync(&mut self) {
-        let Some(token) = self.site.token.clone() else { return };
-        if self.site.syncing {
+        if self.site.token.is_none() || self.site.syncing {
             return;
         }
+        let candidates = self.site.candidates.clone();
         self.site.syncing = true;
         self.site.sync_note = Some("Updating the copies...".into());
         let tx = self.site.tx.clone();
@@ -327,14 +333,14 @@ impl GuiApp {
         let scraped = self.site.scraped.clone();
         let mut sync = self.site.sync.clone();
         tokio::spawn(async move {
-            let site = spotify_site::site_client(&token);
-            let lists = match site.me().await {
-                Ok(_) => spotify_site::made_for_you(&site).await,
-                Err(_) => {
-                    let _ = tx.send(Answer::Synced { done: Vec::new(), failed: vec!["the web player is not logged in".into()], sync });
+            let site = match spotify_site::working_client(&candidates).await {
+                Ok(client) => client,
+                Err(notes) => {
+                    let _ = tx.send(Answer::Synced { done: Vec::new(), failed: vec![format!("no token with an account ({notes})")], sync });
                     return;
                 }
             };
+            let lists = spotify_site::made_for_you(&site).await;
             let lists = match lists {
                 Ok(found) => spotify_site::merge(found.lists, &scraped),
                 Err(e) => {
@@ -358,10 +364,10 @@ impl GuiApp {
     }
 
     fn save_site_copy(&mut self, entry: Entry) {
-        let Some(token) = self.site.token.clone() else { return };
-        if self.site.saving.is_some() {
+        if self.site.token.is_none() || self.site.saving.is_some() {
             return;
         }
+        let candidates = self.site.candidates.clone();
         self.site.saving = Some(entry.id.clone());
         self.site.message = None;
         self.site.step = Some("Starting...".into());
@@ -373,7 +379,8 @@ impl GuiApp {
                 let _ = tx.send(Answer::Step(text.to_owned()));
             };
             let answer = async {
-                let site = spotify_site::site_client(&token);
+                step("Looking for a token with an account...");
+                let site = spotify_site::working_client(&candidates).await.map_err(|notes| crate::error::Error::Auth(format!("no token with an account ({notes})")))?;
                 step("Reading the songs from Spotify...");
                 let songs = spotify_site::songs(&site, &entry.id).await?;
                 if songs.is_empty() {
@@ -421,6 +428,7 @@ impl GuiApp {
             if !on {
                 self.site.view = None;
                 self.site.token = None;
+            self.site.candidates.clear();
                 self.site.lists.clear();
                 self.site.connect_open = false;
                 self.site.page_open = false;
@@ -621,6 +629,7 @@ impl GuiApp {
                 let _ = view.load_url(spotify_site::SITE_URL);
             }
             self.site.token = None;
+            self.site.candidates.clear();
             self.site.lists.clear();
             self.site.scraped.clear();
             self.site.page_open = false;
