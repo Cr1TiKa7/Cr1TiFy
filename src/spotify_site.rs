@@ -101,6 +101,15 @@ pub const SCRIPT: &str = r#"(() => {
     try { if (String(k).toLowerCase() === 'authorization') grab(this.__cr1url, v); } catch (e) {}
     return realSet.apply(this, arguments);
   };
+  // What the page looks like, so that a blank window can be told from a slow or a broken one.
+  const errors = [];
+  window.addEventListener('error', e => { errors.push(String(e.message || e)); });
+  window.addEventListener('unhandledrejection', e => { errors.push('promise: ' + String((e.reason && e.reason.message) || e.reason)); });
+  setInterval(() => {
+    const body = document.body ? document.body.innerText.length : -1;
+    const text = location.href.slice(0, 80) + ' | ' + document.readyState + ' | text ' + body + ' | ' + (document.title || '').slice(0, 40) + (errors.length ? ' | errors ' + errors.length + ': ' + errors[errors.length - 1].slice(0, 100) : '');
+    post({ type: 'info', text });
+  }, 2000);
   setInterval(() => {
     const seen = {};
     document.querySelectorAll('a[href*="/playlist/"]').forEach(a => {
@@ -124,6 +133,8 @@ pub fn script() -> String {
 pub enum SiteMsg {
     Token(String),
     Library(Vec<Entry>),
+    /// A line about the page: its address, state and the last error it had.
+    Info(String),
 }
 
 /// A playlist of Spotify's own.
@@ -142,6 +153,8 @@ struct Raw {
     token: Option<String>,
     #[serde(default)]
     lists: Vec<Entry>,
+    #[serde(default)]
+    text: Option<String>,
 }
 
 /// Reads one message of the script. Anything else is ignored.
@@ -157,6 +170,7 @@ pub fn parse(body: &str) -> Option<SiteMsg> {
                 .collect();
             (!lists.is_empty()).then_some(SiteMsg::Library(lists))
         }
+        "info" => raw.text.map(|t| SiteMsg::Info(t.chars().take(300).collect())),
         _ => None,
     }
 }
@@ -250,6 +264,7 @@ mod tests {
         assert_eq!(parse(r#"{"type":"token","token":"two words in here that make it long enough"}"#), None);
         assert_eq!(parse("not json"), None);
         assert_eq!(parse(r#"{"type":"other"}"#), None);
+        assert_eq!(parse(r#"{"type":"info","text":"x | complete"}"#), Some(SiteMsg::Info("x | complete".into())));
         let lists = parse(r#"{"type":"library","lists":[{"id":"37i9dQZEVXcAbc","name":"Discover Weekly"},{"id":"abc123","name":"Mine"},{"id":"37i9dQZ/../x","name":"bad"}]}"#);
         assert_eq!(lists, Some(SiteMsg::Library(vec![Entry { id: "37i9dQZEVXcAbc".into(), name: "Discover Weekly".into() }])));
         assert_eq!(parse(r#"{"type":"library","lists":[]}"#), None);

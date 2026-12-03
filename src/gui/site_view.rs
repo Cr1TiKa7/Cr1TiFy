@@ -25,6 +25,8 @@ pub(super) struct Site {
     pub(super) scraped: Vec<Entry>,
     /// How many playlists the account has and how many of them are by Spotify.
     pub(super) seen: (usize, usize),
+    /// What the page said about itself last (address, state, errors).
+    pub(super) info: String,
     pub(super) lists: Vec<Entry>,
     pub(super) loading: bool,
     pub(super) saving: Option<String>,
@@ -71,6 +73,7 @@ impl Site {
             token: None,
             scraped: Vec::new(),
             seen: (0, 0),
+            info: String::new(),
             lists: Vec::new(),
             loading: false,
             saving: None,
@@ -97,11 +100,15 @@ fn build_view(frame: &eframe::Frame, tx: std_mpsc::Sender<SiteMsg>, ctx: egui::C
         .with_url(spotify_site::SITE_URL)
         .with_initialization_script(spotify_site::script())
         .with_ipc_handler(move |request| {
-            // Only the page of Spotify itself may talk to the window.
-            if request.uri().host() != Some(spotify_site::SITE_HOST) {
-                return;
-            }
-            if let Some(msg) = spotify_site::parse(request.body()) {
+            // Only pages of Spotify itself may talk to the window, and only the web player
+            // may give it a token or a list.
+            let host = request.uri().host().unwrap_or_default().to_owned();
+            let Some(msg) = spotify_site::parse(request.body()) else { return };
+            let allowed = match msg {
+                SiteMsg::Info(_) => host == spotify_site::SITE_HOST || host.ends_with(".spotify.com"),
+                _ => host == spotify_site::SITE_HOST,
+            };
+            if allowed {
                 let _ = tx.send(msg);
                 ctx.request_repaint();
             }
@@ -146,6 +153,7 @@ impl GuiApp {
                     }
                 }
                 SiteMsg::Library(lists) => self.site.scraped = lists,
+                SiteMsg::Info(text) => self.site.info = text,
             }
         }
         while let Ok(answer) = self.site.rx.try_recv() {
@@ -294,8 +302,10 @@ impl GuiApp {
                             login_page = true;
                         }
                     });
-                    let (r, _) = ui.allocate_exact_size(vec2(840.0, 490.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(840.0, 470.0), Sense::hover());
                     rect = Some(r);
+                    let info = if self.site.info.is_empty() { "The page has not reported yet." } else { self.site.info.as_str() };
+                    ui.label(rich(format!("Page: {info}"), 11.0, Color32::GRAY));
                 });
             if let (Some(view), Some(r)) = (&self.site.view, rect) {
                 // The page was loaded while the view was a hidden pixel, where it may stay
