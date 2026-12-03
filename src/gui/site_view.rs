@@ -12,6 +12,8 @@ use crate::spotify_site::{self, Entry, SiteMsg};
 pub(super) enum Answer {
     Lists(std::result::Result<spotify_site::Found, String>),
     Saved(String),
+    /// Where a copy is at right now, so a slow one can be told from a stuck one.
+    Step(String),
     /// A run of the copies is over: the lists that were updated, what went wrong and the new state.
     Synced { done: Vec<String>, failed: Vec<String>, sync: spotify_site::Sync },
     Failed(String),
@@ -42,6 +44,8 @@ pub(super) struct Site {
     pub(super) next_try: Instant,
     pub(super) reload_asked: Option<Instant>,
     pub(super) sync_note: Option<String>,
+    /// The step the copy that is being made is at.
+    pub(super) step: Option<String>,
     pub(super) lists: Vec<Entry>,
     pub(super) loading: bool,
     pub(super) saving: Option<String>,
@@ -123,6 +127,7 @@ impl Site {
             next_try: Instant::now(),
             reload_asked: None,
             sync_note: None,
+            step: None,
             lists: Vec::new(),
             loading: false,
             saving: None,
@@ -236,8 +241,10 @@ impl GuiApp {
                         }
                     }
                 }
+                Answer::Step(text) => self.site.step = Some(text),
                 Answer::Saved(name) => {
                     self.site.saving = None;
+                    self.site.step = None;
                     self.app.apply(Msg::Notice(format!("Saved a copy: {name}")));
                     self.run(vec![Action::LoadPlaylists]);
                 }
@@ -257,6 +264,7 @@ impl GuiApp {
                 }
                 Answer::Failed(e) => {
                     self.site.saving = None;
+                    self.site.step = None;
                     self.site.message = Some(e);
                 }
             }
@@ -355,22 +363,30 @@ impl GuiApp {
             return;
         }
         self.site.saving = Some(entry.id.clone());
+        self.site.message = None;
+        self.site.step = Some("Starting...".into());
         let tx = self.site.tx.clone();
         let client = self.client.clone();
         let name = spotify_site::copy_name(&entry.name, release_radar::today());
         tokio::spawn(async move {
+            let step = |text: &str| {
+                let _ = tx.send(Answer::Step(text.to_owned()));
+            };
             let answer = async {
                 let site = spotify_site::site_client(&token);
+                step("Reading the songs from Spotify...");
                 let songs = spotify_site::songs(&site, &entry.id).await?;
                 if songs.is_empty() {
                     return Err(crate::error::Error::Auth("Spotify gave no songs for this playlist".into()));
                 }
                 let uris: Vec<String> = songs.into_iter().map(|t| t.uri).collect();
+                step(&format!("Making the playlist {name}..."));
                 let list = client.create_playlist(&name, false, Some("A copy of a playlist made by Spotify, saved by Cr1TiFy")).await?;
                 if let Some(id) = list.id.as_deref() {
+                    step(&format!("Adding {} songs...", uris.len()));
                     client.playlist_add(id, &uris).await?;
                 }
-                Ok::<_, crate::error::Error>(name)
+                Ok::<_, crate::error::Error>(name.clone())
             }
             .await;
             let _ = tx.send(match answer {
@@ -557,6 +573,10 @@ impl GuiApp {
                     ui.add_space(4.0);
                     let (total, by_spotify) = self.site.seen;
                     ui.label(rich(format!("Your library has {total} playlists, {by_spotify} of them by Spotify, {} more seen on the page.", self.site.scraped.len()), 11.5, Color32::GRAY));
+                }
+                if let Some(step) = &self.site.step {
+                    ui.add_space(4.0);
+                    ui.label(rich(step.as_str(), 12.0, Color32::GRAY));
                 }
                 if let Some(message) = &self.site.message {
                     ui.add_space(6.0);
