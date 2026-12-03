@@ -115,6 +115,74 @@ pub fn save_seen(day: u64) {
     }
 }
 
+fn key(album: &Album) -> String {
+    album.id.clone().unwrap_or_else(|| album.uri.clone())
+}
+
+/// What to announce after the radar was read. `known` holds the releases announced or seen
+/// before (`None` when nothing was kept yet: the first start only learns what is there, so
+/// it does not announce every release of the last weeks). Returns the new releases of the
+/// last [`WINDOW_DAYS`] days, and the set to keep.
+pub fn announce(albums: &[Album], known: Option<HashSet<String>>, today: u64) -> (Vec<Album>, HashSet<String>) {
+    let all: HashSet<String> = albums.iter().map(key).collect();
+    let Some(known) = known else { return (Vec::new(), all) };
+    let mut seen = HashSet::new();
+    let fresh = albums
+        .iter()
+        .filter(|a| !known.contains(&key(a)))
+        .filter(|a| a.release_date.as_deref().and_then(release_day).is_some_and(|d| d <= today && today - d <= WINDOW_DAYS))
+        .filter(|a| seen.insert(key(a)))
+        .cloned()
+        .collect();
+    (fresh, known.union(&all).cloned().collect())
+}
+
+/// The words of a notice: one release by name, several as a count and the first two.
+pub fn announcement(fresh: &[Album]) -> Option<(String, String)> {
+    let line = |a: &Album| match a.artists.first() {
+        Some(artist) => format!("{} - {}", artist.name, a.name),
+        None => a.name.clone(),
+    };
+    match fresh {
+        [] => None,
+        [one] => Some(("New release".into(), line(one))),
+        [first, second, rest @ ..] => {
+            let more = if rest.is_empty() { String::new() } else { format!(" and {} more", rest.len()) };
+            Some((format!("{} new releases", fresh.len()), format!("{}, {}{more}", line(first), line(second))))
+        }
+    }
+}
+
+const NOTIFIED_FILE: &str = "release-radar-notified.json";
+const NOTIFY_FILE: &str = "release-notify";
+
+/// The releases announced before, `None` when there is no such file yet.
+pub fn load_notified() -> Option<HashSet<String>> {
+    let ids: Vec<String> = serde_json::from_slice(&fs::read(config_dir()?.join(NOTIFIED_FILE)).ok()?).ok()?;
+    Some(ids.into_iter().collect())
+}
+
+pub fn save_notified(ids: &HashSet<String>) {
+    if let Some(dir) = config_dir()
+        && let Ok(bytes) = serde_json::to_vec(&ids.iter().collect::<Vec<_>>())
+    {
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(dir.join(NOTIFIED_FILE), bytes);
+    }
+}
+
+/// Whether the user wants a notice for new releases (on unless switched off).
+pub fn notify_enabled() -> bool {
+    config_dir().and_then(|d| fs::read_to_string(d.join(NOTIFY_FILE)).ok()).is_none_or(|t| t.trim() != "off")
+}
+
+pub fn set_notify(on: bool) {
+    if let Some(dir) = config_dir() {
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(dir.join(NOTIFY_FILE), if on { "on" } else { "off" });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +229,37 @@ mod tests {
         // The same album listed by two artists shows once.
         let twice = vec![album("x", "2026-11-27"), album("x", "2026-11-27")];
         assert_eq!(recent(twice, today).len(), 1);
+    }
+
+    fn by(id: &str, date: &str, artist: &str) -> Album {
+        Album { artists: vec![crate::models::Artist { id: None, name: artist.into(), uri: String::new(), genres: vec![], images: vec![] }], ..album(id, date) }
+    }
+
+    #[test]
+    fn the_first_start_only_learns_and_later_ones_announce_what_is_new() {
+        let today = release_day("2026-12-02").unwrap();
+        let list = vec![by("a", "2026-11-27", "Band"), by("b", "2026-11-20", "Other")];
+        let (fresh, kept) = announce(&list, None, today);
+        assert!(fresh.is_empty(), "nothing is announced on the first start");
+        assert_eq!(kept.len(), 2);
+
+        let mut next = list.clone();
+        next.push(by("c", "2026-12-01", "Third"));
+        next.push(by("old", "2026-06-01", "Ancient"));
+        let (fresh, kept) = announce(&next, Some(kept), today);
+        assert_eq!(fresh.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["Album c"], "a release that is not new is only noted");
+        assert_eq!(kept.len(), 4);
+        let (again, _) = announce(&next, Some(kept), today);
+        assert!(again.is_empty(), "a release is announced once");
+    }
+
+    #[test]
+    fn the_notice_names_one_release_or_counts_several() {
+        assert_eq!(announcement(&[]), None);
+        assert_eq!(announcement(&[by("a", "2026-12-01", "Band")]), Some(("New release".into(), "Band - Album a".into())));
+        let three = [by("a", "2026-12-01", "A"), by("b", "2026-12-01", "B"), by("c", "2026-12-01", "C")];
+        assert_eq!(announcement(&three), Some(("3 new releases".into(), "A - Album a, B - Album b and 1 more".into())));
+        assert_eq!(announcement(&three[..2]).unwrap().1, "A - Album a, B - Album b");
     }
 
     #[test]

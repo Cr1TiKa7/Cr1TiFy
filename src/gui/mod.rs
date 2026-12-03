@@ -32,6 +32,7 @@ mod quick_view;
 mod search_view;
 mod theme_import;
 mod stats_view;
+mod toast;
 mod year_view;
 mod titlebar;
 mod update_view;
@@ -611,6 +612,10 @@ struct GuiApp {
     playlist_retry: (Instant, u8),
     /// When the sleep timer pauses the music.
     sleep_at: Option<Instant>,
+    /// The day the radar was read last, and when the day was last looked at.
+    radar_day: u64,
+    radar_checked: Instant,
+    notify_releases: bool,
     /// Whether the listener for the media keys of the keyboard runs.
     media_keys_started: bool,
     /// The volume before the speaker icon muted the sound, to come back to.
@@ -787,6 +792,9 @@ impl GuiApp {
             volume_before_mute: None,
             media_keys_started: false,
             sleep_at: None,
+            radar_day: release_radar::today(),
+            radar_checked: Instant::now(),
+            notify_releases: release_radar::notify_enabled(),
             disco: artist_view::Disco::default(),
             list_filter_key: String::new(),
             confirm_logout: false,
@@ -898,6 +906,23 @@ impl GuiApp {
         }
     }
 
+    /// Says it when the radar has releases that were not there before: a notice in the
+    /// window and, when switched on, one of Windows.
+    fn announce_releases(&mut self, albums: &[crate::models::Album]) {
+        if cfg!(test) {
+            return;
+        }
+        let (fresh, keep) = release_radar::announce(albums, release_radar::load_notified(), release_radar::today());
+        release_radar::save_notified(&keep);
+        if !self.notify_releases {
+            return;
+        }
+        if let Some((title, body)) = release_radar::announcement(&fresh) {
+            self.app.apply(Msg::Notice(format!("{title}: {body}")));
+            toast::show(title, body);
+        }
+    }
+
     /// Whether new releases are waiting and the radar was not opened since the last Friday.
     fn radar_due(&self) -> bool {
         !self.app.radar.is_empty() && release_radar::reminder_due(self.radar_seen, release_radar::today())
@@ -956,6 +981,15 @@ impl GuiApp {
                 ctx.request_repaint_after(at - now);
             }
         }
+        // A window that stays open over midnight asks for the new day's releases, so that
+        // the Friday ones are announced.
+        if self.radar_checked.elapsed() >= Duration::from_secs(600) {
+            self.radar_checked = Instant::now();
+            if self.radar_day != release_radar::today() && !cfg!(test) {
+                self.radar_day = release_radar::today();
+                self.run(vec![Action::LoadRadar]);
+            }
+        }
         if !self.media_keys_started && !cfg!(test) {
             self.media_keys_started = true;
             media_keys::listen(self.tx.clone(), ctx.clone());
@@ -981,6 +1015,11 @@ impl GuiApp {
                         None => Thumb::Failed,
                     };
                     self.thumbs.insert(url, thumb);
+                }
+                Msg::Radar(albums) => {
+                    self.announce_releases(&albums);
+                    self.radar_day = release_radar::today();
+                    self.app.apply(Msg::Radar(albums));
                 }
                 other => {
                     let before = self.app.current_track().map(|t| t.uri.clone());
@@ -2580,6 +2619,15 @@ impl GuiApp {
                 }
                 ui.add_space(8.0);
                 self.draw_update_settings(ui);
+                ui.add_space(8.0);
+                let mut notify = self.notify_releases;
+                let hint = "A notice, also from Windows, when an artist you follow has a new release. It is checked once a day.";
+                if ui.checkbox(&mut notify, "Notify about new releases").on_hover_text(hint).changed() {
+                    self.notify_releases = notify;
+                    if !cfg!(test) {
+                        release_radar::set_notify(notify);
+                    }
+                }
                 ui.add_space(8.0);
                 ui.label(rich("Accent color", 15.0, ui.visuals().strong_text_color()));
                 ui.add_space(2.0);
