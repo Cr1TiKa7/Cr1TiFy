@@ -145,6 +145,18 @@ Under the equalizer there are two more switches for the built-in player. "Loudne
 
 Spotify keeps its own mixes away from apps like this one, and artist objects no longer carry genres, so mixes of our own are built from what you collected: the start of your playlists and your liked songs (read once a day, kept in `mix-source.json`, one request per playlist, at most 30, four at a time, and it stops at the first "too many requests"; the home page shows yesterday's reading at once while the new one loads). Artists that sit in the same playlists belong together. For your favorite artists (top artists of the last 4 weeks, 6 months and all time) the home page section "Made for you" offers "<Artist> Mix": the songs of the playlists that artist is in, the ones you listen to most first, at most three songs of one artist and fifty in all. Liked songs of the artists in such a cluster join the mix and rank higher, and a song starts in one mix only. The "Daily Mix" comes first: a random pick of everything you collected (at most two songs of one artist), a different one every day. A mix opens like a playlist, plays from the song you pick, and "Save as playlist" makes a private playlist of it in your library, under a name you can change in the field next to the button.
 
+### Rediscover
+
+"Rediscover" is a row on the home page, under "Recently played": liked songs you have not played for 60 days (as far as the window saw), at most two songs of one artist, a different pick every day. Besides the newest liked songs (already read for the mixes) two pages of older ones are read at random places once a day (`rediscover.json` in `%APPDATA%\cr1tify`, three requests). A click plays the song and the ones after it.
+
+### Mini player
+
+The small window icon left of the minimize button (or "Switch to the mini player" in the command palette) turns the window into a small player that stays on top of other windows: cover, song, and the controls and position bar. It is the same window, so nothing else is running. The icon in its strip brings the normal window back with its old size and place.
+
+### Notice for new releases
+
+When the daily reading of the radar finds a release of an artist you follow that was not there before, you get a notice in the window and a Windows notification ("New release: Artist - Album", or a count when there are several). The first start only learns what is there, so it does not announce the releases of the last weeks. A window that stays open over midnight asks again for the new day. The notice can be switched off in Settings ("Notify about new releases"; the choice is `release-notify` in the config folder, the releases already announced are in `release-radar-notified.json`). The Windows notification registers the name "Cr1TiFy" for your user in the registry the first time (`HKCU\Software\Classes\AppUserModelId`).
+
 ### Media keys and sleep timer
 
 The play/pause, next and previous keys of the keyboard control the window while it is in the background (a global hotkey; a key another program already holds stays with that program). The command palette has "Sleep timer" entries (15, 30 or 60 minutes): the music pauses when the time is up, and the same entry turns the timer off.
@@ -167,7 +179,7 @@ The new releases of the home page are asked for once a day only (the answer is k
 
 ### Listening history
 
-The window keeps its own history of what it played (`history-<account id>.jsonl` in `%APPDATA%\cr1tify`, one file per account, never uploaded). A song counts after half its length or 30 seconds, whichever is shorter. Stats has a History page with the last 7 or 30 days or everything: time listened, songs, the days of the last two weeks, the hour of the day you listen most and your most played songs and artists. Spotify's own numbers on the Overview page only look at 4 weeks to all time, this history is exact and starts on the day you update.
+The window keeps its own history of what it played (`history-<account id>.jsonl` in `%APPDATA%\cr1tify`, one file per account, never uploaded). A song counts after half its length or 30 seconds, whichever is shorter. Stats has a History page with the last 7 or 30 days or everything: time listened, songs, the days of the last two weeks, the hour of the day you listen most, a grid of weekday against hour ("Time of week") and your most played songs and artists. "Your year" makes a review of a calendar year from it: time listened, days with music, the longest streak, your biggest day, a column per month, new artists (once the history is older than that year) and the songs and artists of the year. Spotify's own numbers on the Overview page only look at 4 weeks to all time, this history is exact and starts on the day you update.
 
 ### Duplicates in a playlist
 
@@ -222,11 +234,15 @@ for line in sys.stdin:
 
 The search field sits in the title bar and is always there, like in Spotify (`Ctrl+K` jumps into it). While you type, a list drops down with artists, songs, albums and playlists that fit; click one to open it (a song plays, an artist or playlist starts, an album opens), use the arrow keys and Enter, or press Enter on the text to see the results page: chips for All, Songs, Artists and Albums, with cards that open the artist page or the album. `Esc` closes the list.
 
+### Clean up a playlist
+
+The "Clean up" button of a playlist (or the command "Clean up this playlist") finds songs that are in it twice (the same track is removed down to one copy; the same song from different releases is only listed) and sorts the playlist by title, artist, album, release date or the day it was added, optionally in reverse. The web API has no sort, so the playlist is replaced by the same songs in the new order: the "added on" dates start again, and a playlist with local files is not touched. The old order is written to `playlist-backup-<id>.txt` in the config folder before the replacement.
+
 ### Home, queue and statistics
 
-"Edit home" on the home page lets you move the sections (recently played, new releases, made for you, playlists, albums, artists, top artists, top tracks) up and down and hide the ones you do not need; the choice is kept in `home-layout.txt` in the config directory. The top sections are off by default.
+"Edit home" on the home page lets you move the sections (recently played, rediscover, new releases, made for you, playlists, albums, artists, top artists, top tracks) up and down and hide the ones you do not need; the choice is kept in `home-layout.txt` in the config directory. The top sections are off by default.
 
-The Queue entry (or the queue icon in the player bar) opens a panel at the right edge with the song that plays and what comes next. It follows shuffle and repeat changes. Only one right panel is open at a time, so it closes the lyrics and the other way round. The repeat button has three states: off, all (highlighted) and one song (highlighted with a 1).
+The Queue entry (or the queue icon in the player bar) opens a panel at the right edge with the song that plays and what comes next. It follows shuffle and repeat changes. "Save as playlist" makes a private playlist of the song that plays and the queue (Spotify's API cannot reorder or remove queue entries, so the panel cannot either). Only one right panel is open at a time, so it closes the lyrics and the other way round. The repeat button has three states: off, all (highlighted) and one song (highlighted with a 1).
 
 Stats shows the numbers behind your taste: top tracks and artists for the last 4 weeks, 6 months and all time, your favorite genres (when Spotify sends none, "Your scenes" instead: the groups of artists that share your playlists, from the mixes) and decades, how mainstream your favorites are and a short "type". The Wrapped page turns that into slides. Spotify's own Wrapped has no API, so this one is built from the same data it is made of (`/me/top/...` and `/me/player/recently-played`), and a button opens the official one in the browser. These endpoints need two permissions that older logins do not have; the page shows "Allow access" and logs in again once.
 

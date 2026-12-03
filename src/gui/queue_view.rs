@@ -13,6 +13,11 @@ const SETTLE: Duration = Duration::from_millis(800);
 const LIST_MAX: usize = 100;
 const PLAY_BATCH: usize = 50;
 
+/// What the "Save as playlist" button keeps: the song that plays, then the queue.
+fn queue_uris(current: Option<&crate::models::Track>, queue: &[crate::models::Track]) -> Vec<String> {
+    current.into_iter().chain(queue.iter().take(LIST_MAX)).map(|t| t.uri.clone()).filter(|u| u.starts_with("spotify:track:")).collect()
+}
+
 impl GuiApp {
     /// Opens or closes the queue panel. Opening it closes the lyrics.
     pub(super) fn toggle_queue(&mut self) {
@@ -93,6 +98,14 @@ impl GuiApp {
             );
             ui.label(rich(mode, 12.0, if shuffle || repeat != "off" { accent } else { muted }));
             ui.add_space(8.0);
+            let tracks_to_save = queue_uris(self.app.current_track(), queue.as_ref().map(|q| q.queue.as_slice()).unwrap_or(&[]));
+            if !tracks_to_save.is_empty()
+                && ui.small_button("Save as playlist").on_hover_text("A new playlist with the song that plays and the queue").clicked()
+            {
+                let (y, m, d) = crate::history::civil_from_days(crate::history::local_day(crate::auth::now_secs(), crate::history::local_offset_secs()));
+                actions.push(Action::SaveMix { name: format!("Queue {y}-{m:02}-{d:02}"), uris: tracks_to_save });
+            }
+            ui.add_space(8.0);
             egui::ScrollArea::vertical().id_salt("queue panel list").auto_shrink([false, false]).show(ui, |ui| {
                 ui.label(rich("Now playing", 13.0, muted));
                 ui.add_space(4.0);
@@ -127,5 +140,21 @@ impl GuiApp {
             self.show_queue = false;
         }
         self.run(actions);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(uri: &str) -> crate::models::Track {
+        crate::models::Track { id: None, name: uri.into(), uri: uri.into(), duration_ms: 1, explicit: false, artists: vec![], album: None, popularity: None }
+    }
+
+    #[test]
+    fn the_saved_queue_is_the_playing_song_then_the_queue_without_episodes() {
+        let queue = [track("spotify:track:b"), track("spotify:episode:e"), track("spotify:track:c")];
+        assert_eq!(queue_uris(Some(&track("spotify:track:a")), &queue), ["spotify:track:a", "spotify:track:b", "spotify:track:c"]);
+        assert!(queue_uris(None, &[]).is_empty());
     }
 }
