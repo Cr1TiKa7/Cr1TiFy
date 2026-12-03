@@ -715,6 +715,8 @@ struct GuiApp {
     lyrics_base: String,
     /// The duplicate finder window of a playlist and the answers of its background jobs.
     dedup: Option<Dedup>,
+    /// The release whose notes the "What's new" window shows.
+    changelog: Option<crate::updater::Release>,
     dedup_tx: mpsc::UnboundedSender<DedupAnswer>,
     dedup_rx: mpsc::UnboundedReceiver<DedupAnswer>,
     /// The song the lyrics page shows, the scroll offset and until when the user scrolls.
@@ -853,6 +855,7 @@ impl GuiApp {
             lyrics_rx,
             lyrics_base: crate::lyrics::DEFAULT_BASE_URL.into(),
             dedup: None,
+            changelog: None,
             dedup_tx,
             dedup_rx,
             lyrics_key: None,
@@ -1267,6 +1270,7 @@ impl GuiApp {
         }
         self.draw_picker(&ctx);
         self.draw_dedup(&ctx);
+        self.draw_changelog(&ctx);
         self.draw_quick(&ctx);
         self.draw_theme_import(&ctx);
         self.draw_palette(&ctx);
@@ -3698,6 +3702,16 @@ mod tests {
             gui.update = state;
             frame(&mut gui, &ctx);
         }
+
+        // "What's new" shows the notes in a window of its own and closes again.
+        gui.update = UpdateState::Available(release.clone());
+        gui.changelog = None;
+        frame(&mut gui, &ctx);
+        gui.changelog = Some(release.clone());
+        frame(&mut gui, &ctx);
+        gui.changelog = Some(Release { notes: String::new(), ..release.clone() });
+        frame(&mut gui, &ctx);
+        gui.changelog = None;
 
         // A skipped version stays hidden after the automatic check, but not after "Check now".
         gui.update = UpdateState::Idle;

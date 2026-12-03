@@ -105,8 +105,8 @@ impl GuiApp {
                     } else if ui.button("Open the release page").clicked() {
                         let _ = webbrowser::open(&release.page_url);
                     }
-                    if release.download.is_some() && ui.button("What's new").clicked() {
-                        let _ = webbrowser::open(&release.page_url);
+                    if ui.button("What's new").clicked() {
+                        self.changelog = Some(release.clone());
                     }
                     if ui.button("Later").clicked() {
                         next = Some(UpdateState::Idle);
@@ -180,5 +180,164 @@ impl GuiApp {
             };
             ui.label(rich(status, 12.0, Color32::GRAY));
         });
+    }
+}
+
+/// One line of release notes, as the window shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum NoteLine {
+    Heading(String),
+    Bullet(String),
+    Text(String),
+    Gap,
+}
+
+/// Reads the Markdown a release is written in, just enough for headings, lists and plain
+/// paragraphs. Bold marks, code ticks and link syntax are taken out so only the words stay.
+pub(super) fn note_lines(notes: &str) -> Vec<NoteLine> {
+    let mut lines = Vec::new();
+    for raw in notes.lines() {
+        let line = raw.trim();
+        let kept = if line.is_empty() {
+            if !matches!(lines.last(), None | Some(NoteLine::Gap)) {
+                lines.push(NoteLine::Gap);
+            }
+            continue;
+        } else if let Some(rest) = line.trim_start_matches('#').strip_prefix(' ').filter(|_| line.starts_with('#')) {
+            NoteLine::Heading(plain(rest))
+        } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            NoteLine::Bullet(plain(rest))
+        } else if line.chars().all(|c| matches!(c, '-' | '_' | '*')) && line.len() >= 3 {
+            continue;
+        } else {
+            NoteLine::Text(plain(line))
+        };
+        lines.push(kept);
+    }
+    while matches!(lines.last(), Some(NoteLine::Gap)) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Text without Markdown marks: `**bold**`, `` `code` `` and `[name](link)` become words.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '*' | '`' | '_' if chars.get(i + 1).is_none_or(|c| !c.is_alphanumeric()) || i == 0 || !chars[i - 1].is_alphanumeric() => i += 1,
+            '[' => {
+                // [name](url) keeps the name only.
+                let close = chars[i..].iter().position(|&c| c == ']').map(|p| i + p);
+                match close {
+                    Some(c) if chars.get(c + 1) == Some(&'(') => {
+                        let end = chars[c..].iter().position(|&ch| ch == ')').map(|p| c + p);
+                        match end {
+                            Some(e) => {
+                                out.extend(&chars[i + 1..c]);
+                                i = e + 1;
+                            }
+                            None => {
+                                out.push('[');
+                                i += 1;
+                            }
+                        }
+                    }
+                    _ => {
+                        out.push('[');
+                        i += 1;
+                    }
+                }
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out.trim().to_owned()
+}
+
+impl GuiApp {
+    /// The window with the notes of the offered version, so nobody has to leave the app to
+    /// read them.
+    pub(super) fn draw_changelog(&mut self, ctx: &egui::Context) {
+        let Some(release) = self.changelog.clone() else { return };
+        let mut open = true;
+        let mut install = false;
+        egui::Window::new(format!("What's new in Cr1TiFy {}", release.version))
+            .id(egui::Id::NULL.with("changelog"))
+            .collapsible(false)
+            .resizable(true)
+            .open(&mut open)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                ui.label(rich(format!("You have {}.", updater::CURRENT), 12.0, Color32::GRAY));
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+                    let lines = note_lines(&release.notes);
+                    if lines.is_empty() {
+                        ui.label("This release comes without notes.");
+                    }
+                    for line in lines {
+                        match line {
+                            NoteLine::Heading(t) => {
+                                ui.add_space(6.0);
+                                ui.label(rich(t, 15.0, ui.visuals().strong_text_color()));
+                            }
+                            NoteLine::Bullet(t) => {
+                                ui.horizontal_top(|ui| {
+                                    ui.label("\u{2022}");
+                                    ui.add(egui::Label::new(t).wrap());
+                                });
+                            }
+                            NoteLine::Text(t) => {
+                                ui.add(egui::Label::new(t).wrap());
+                            }
+                            NoteLine::Gap => ui.add_space(6.0),
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if release.download.is_some() && matches!(self.update, UpdateState::Available(_)) && ui.button("Update now").clicked() {
+                        install = true;
+                    }
+                });
+            });
+        if install {
+            self.changelog = None;
+            self.start_install(release);
+        } else if !open {
+            self.changelog = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod notes_tests {
+    use super::*;
+
+    #[test]
+    fn release_notes_read_as_headings_lists_and_words() {
+        let notes = "## What's new\r\n\r\n- **Mini player** with `Ctrl+M`\r\n* See [the guide](https://x.y/z) now\r\n\r\n\r\n---\r\nPlain words here.\r\n";
+        let lines = note_lines(notes);
+        assert_eq!(
+            lines,
+            vec![
+                NoteLine::Heading("What's new".into()),
+                NoteLine::Gap,
+                NoteLine::Bullet("Mini player with Ctrl+M".into()),
+                NoteLine::Bullet("See the guide now".into()),
+                NoteLine::Gap,
+                NoteLine::Text("Plain words here.".into()),
+            ]
+        );
+        assert!(note_lines("").is_empty());
+        assert!(note_lines("\n\n").is_empty());
+        assert_eq!(plain("snake_case_name stays"), "snake_case_name stays");
     }
 }
