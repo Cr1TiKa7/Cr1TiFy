@@ -150,6 +150,7 @@ impl GuiApp {
         if let Some(exe) = restart {
             // The new program starts first, then this window closes.
             if std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn().is_ok() {
+                self.quitting = true;
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }

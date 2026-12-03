@@ -128,7 +128,7 @@ Spotify does not hand its personal playlists (Release Radar, Discover Weekly, Da
 The window starts its own Spotify Connect device named "Cr1TiFy" and plays the audio itself, so the official Spotify app does not have to run. The audio comes from Spotify's official Web Playback SDK, which runs in a hidden 1x1 pixel web view inside the window (WebView2, part of Windows 11 and Edge), so there is only one window. It needs a Spotify Premium account and the `streaming` scope: if you logged in with an older version, run `cr1tify login` once more. A small local web server on 127.0.0.1 (random secret in the path) hands the page and fresh access tokens to the web view. The status line at the bottom of the window shows the progress. Once the device is up, "play" uses it whenever no other device is active; if another device is active (your phone, the Spotify app) it keeps playing there until you pick "Cr1TiFy" in the device list. `--no-player` turns this off. Set `CR1TIFY_PLAYER_DEBUG=1` to print the player's state to the terminal. (librespot was tried first, but Spotify refuses its audio keys for many accounts, see librespot issue 1649.)
 
 - Home shows what plays now and your playlists, with a Queue tab. Your Library has Playlists, Albums, Liked Songs and Artists. Playlists and albums are cards: click opens, the green button on a card plays it. Artists are round and play on click.
-- Track lists: double-click plays, right-click gives Play, Add to queue, Like, Unlike. Long lists load the next page when you scroll to the end.
+- Track lists: double-click plays, right-click opens the menu (see "Right-click menu"). Long lists load the next page when you scroll to the end.
 - Player bar: cover, title (a click opens the album, single or EP of the song), the artists (a click on a name opens that artist's page), a heart that shows and toggles whether the track is liked, shuffle, previous, play/pause, next, repeat, seek slider, queue, device picker and volume. `space` toggles play and pause, `Ctrl` with left or right skips, `Ctrl` with up or down changes the volume.
 
 ### Quick sound controls in the player bar
@@ -156,6 +156,18 @@ The small window icon left of the minimize button (or "Switch to the mini player
 ### Notice for new releases
 
 When the daily reading of the radar finds a release of an artist you follow that was not there before, you get a notice in the window and a Windows notification ("New release: Artist - Album", or a count when there are several). The first start only learns what is there, so it does not announce the releases of the last weeks. A window that stays open over midnight asks again for the new day. The notice can be switched off in Settings ("Notify about new releases"; the choice is `release-notify` in the config folder, the releases already announced are in `release-radar-notified.json`). The Windows notification registers the name "Cr1TiFy" for your user in the registry the first time (`HKCU\Software\Classes\AppUserModelId`).
+
+### Right-click menu
+
+Songs, albums, playlists, artists and mixes have the same menu wherever they show up (lists, cards, queue, statistics, search, artist page). It offers Play, Add to queue, Like or Unlike, Add to playlist (only your own playlists), Go to artist, Go to album, Copy link to Spotify and, on a playlist, Clean up.
+
+### Visualizer
+
+Now Playing draws bars along the bottom that follow the sound of the built-in player. "Hide bars" switches them off (kept in `gui-visualizer.txt`); the player then stops measuring. Sound from another device has no spectrum, the bars sink then.
+
+### Tray icon
+
+The icon in the notification area shows the song that plays. A click brings the window back, the right-click menu has Show, Play / Pause, Next, Previous and Quit. Closing the window hides it and the music plays on; Settings has "Keep playing in the tray when the window closes" to make the close button quit instead (kept in `gui-tray.txt`).
 
 ### Media keys and sleep timer
 
@@ -252,7 +264,7 @@ Settings has "Audio output" to choose the speakers or headphones of the built-in
 
 ### Updates
 
-The window looks for a newer release on GitHub when it starts (switch it off in Settings, or press "Check now" there). A bar under the title bar then offers the version and lets you decide: "Update now", "What's new", "Later" or "Skip this version". Nothing is downloaded or replaced before you click "Update now". The update takes `cr1tify-gui-windows-x64.exe` from the release, checks its SHA-256 against `SHA256SUMS.txt` of the same release, moves the running program aside and puts the new one in its place; "Restart now" starts it. It needs write access to the folder of the program. The choices are kept in `update.json` in `%APPDATA%\cr1tify`.
+The window looks for a newer release on GitHub when it starts (switch it off in Settings, or press "Check now" there). A bar under the title bar then offers the version and lets you decide: "Update now", "What's new", "Later" or "Skip this version". "What's new" shows the release notes in a window of the app, you do not leave it for GitHub. Nothing is downloaded or replaced before you click "Update now". The update takes `cr1tify-gui-windows-x64.exe` from the release, checks its SHA-256 against `SHA256SUMS.txt` of the same release, moves the running program aside and puts the new one in its place; "Restart now" starts it. It needs write access to the folder of the program. The choices are kept in `update.json` in `%APPDATA%\cr1tify`.
 
 ### Releases (GitHub Actions)
 

@@ -34,6 +34,7 @@ mod search_view;
 mod theme_import;
 mod stats_view;
 mod toast;
+mod tray;
 mod viz_view;
 mod year_view;
 mod titlebar;
@@ -177,6 +178,12 @@ fn identify(client: &Arc<Client>) {
 }
 
 impl eframe::App for Root {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Stage::Main(app) = &mut self.stage {
+            app.logic(ctx, frame);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let done = match &mut self.stage {
             Stage::Login(screen) => screen.draw(ui),
@@ -622,6 +629,13 @@ struct GuiApp {
     /// The bars of the visualizer on the Now Playing page, and whether it is switched on.
     viz_levels: [f32; crate::webplayer::SPECTRUM_BINS],
     viz_on: bool,
+    /// Closing the window hides it in the tray (the setting), whether it is hidden now,
+    /// whether the program is really ending, and the tooltip the icon shows.
+    keep_in_tray: bool,
+    in_tray: bool,
+    quitting: bool,
+    tray_started: bool,
+    tray_tip: String,
     /// Where a right-click menu entry wants to go, carried out at the end of the frame.
     menu_intent: Option<Intent>,
     /// Whether the listener for the media keys of the keyboard runs.
@@ -807,6 +821,11 @@ impl GuiApp {
             notify_releases: release_radar::notify_enabled(),
             viz_levels: [0.0; crate::webplayer::SPECTRUM_BINS],
             viz_on: viz_view::load_on(),
+            keep_in_tray: if cfg!(test) { true } else { tray::load_keep() },
+            in_tray: false,
+            quitting: false,
+            tray_started: false,
+            tray_tip: String::new(),
             menu_intent: None,
             disco: artist_view::Disco::default(),
             list_filter_key: String::new(),
@@ -2652,6 +2671,14 @@ impl GuiApp {
                 ui.add_space(8.0);
                 self.draw_update_settings(ui);
                 ui.add_space(8.0);
+                let mut keep = self.keep_in_tray;
+                if tray::AVAILABLE
+                    && ui.checkbox(&mut keep, "Keep playing in the tray when the window closes").on_hover_text("The window hides and the icon in the tray brings it back. Quit is in the menu of the icon.").changed()
+                {
+                    self.keep_in_tray = keep;
+                    tray::save_keep(keep);
+                }
+                ui.add_space(8.0);
                 let mut notify = self.notify_releases;
                 let hint = "A notice, also from Windows, when an artist you follow has a new release. It is checked once a day.";
                 if ui.checkbox(&mut notify, "Notify about new releases").on_hover_text(hint).changed() {
@@ -2840,12 +2867,18 @@ fn spawn_thumb_load(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, url: St
 }
 
 impl eframe::App for GuiApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tray_logic(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.in_tray = false;
         self.start_player_view(frame);
         self.draw(ui);
     }
 
     fn on_exit(&mut self) {
+        tray::remove();
         // The song that plays when the window closes still counts.
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let entry = self.history_tracker.finish(now);
@@ -3732,6 +3765,60 @@ mod tests {
         gui.update_tx.send(UpdateMsg::Checked(Err("offline".into()))).unwrap();
         gui.pump_updates();
         assert_eq!(gui.update, UpdateState::Idle);
+    }
+
+    #[tokio::test]
+    async fn closing_the_window_hides_it_in_the_tray_and_the_icon_brings_it_back() {
+        use egui::{ViewportCommand as Cmd, ViewportEvent, ViewportId, ViewportInfo};
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        let commands = |output: &egui::FullOutput| -> Vec<Cmd> {
+            output.viewport_output.get(&ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default()
+        };
+        let run = |ctx: &egui::Context, gui: &mut GuiApp, input: egui::RawInput| {
+            let mut out = ctx.run_ui(input, |ui| gui.tray_logic(ui.ctx()));
+            out.textures_delta.clear();
+            out
+        };
+        let close = || {
+            let mut input = egui::RawInput::default();
+            input.viewports.insert(ViewportId::ROOT, ViewportInfo { events: vec![ViewportEvent::Close], ..Default::default() });
+            input
+        };
+
+        // The close button hides the window and keeps it alive.
+        let out = run(&ctx, &mut gui, close());
+        assert!(gui.in_tray);
+        assert!(commands(&out).contains(&Cmd::CancelClose));
+        assert!(commands(&out).contains(&Cmd::Visible(false)));
+
+        // The tray icon brings it back.
+        tray::push(tray::Cmd::Show);
+        let out = run(&ctx, &mut gui, egui::RawInput::default());
+        assert!(!gui.in_tray);
+        assert!(commands(&out).contains(&Cmd::Visible(true)));
+        assert!(tray::take().is_empty());
+
+        // While hidden the window still takes in what arrives, here the answers of the player.
+        gui.in_tray = true;
+        gui.app.apply(Msg::Playback(None));
+        gui.tx.send(Msg::Notice("while hidden".into())).unwrap();
+        run(&ctx, &mut gui, egui::RawInput::default());
+        assert!(gui.rx.try_recv().is_err(), "a hidden window still reads what arrives");
+
+        // "Quit" and the setting really close it.
+        gui.in_tray = false;
+        tray::push(tray::Cmd::Quit);
+        let out = run(&ctx, &mut gui, egui::RawInput::default());
+        assert!(gui.quitting && commands(&out).contains(&Cmd::Close));
+        let out = run(&ctx, &mut gui, close());
+        assert!(!commands(&out).contains(&Cmd::CancelClose));
+        gui.quitting = false;
+        gui.keep_in_tray = false;
+        let out = run(&ctx, &mut gui, close());
+        assert!(!commands(&out).contains(&Cmd::CancelClose));
+        assert!(!gui.in_tray);
     }
 
     #[tokio::test]
