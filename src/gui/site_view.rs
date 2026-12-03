@@ -536,20 +536,23 @@ impl GuiApp {
                         });
                     });
                 };
-                for entry in &wanted {
-                    row(ui, entry);
-                }
-                if wanted.is_empty() && self.site.connected() && !self.site.loading {
-                    ui.label("No mixtape, Release Radar or year review found.");
-                }
-                if !others.is_empty() {
-                    ui.add_space(6.0);
-                    egui::CollapsingHeader::new(format!("Other playlists by Spotify ({})", others.len())).show(ui, |ui| {
-                        for entry in &others {
-                            row(ui, entry);
-                        }
-                    });
-                }
+                // The lists scroll, so the buttons below stay in reach however long they are.
+                egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for entry in &wanted {
+                        row(ui, entry);
+                    }
+                    if wanted.is_empty() && self.site.connected() && !self.site.loading {
+                        ui.label("No mixtape, Release Radar or year review found.");
+                    }
+                    if !others.is_empty() {
+                        ui.add_space(6.0);
+                        egui::CollapsingHeader::new(format!("Other playlists by Spotify ({})", others.len())).show(ui, |ui| {
+                            for entry in &others {
+                                row(ui, entry);
+                            }
+                        });
+                    }
+                });
                 if self.site.connected() && !self.site.loading {
                     ui.add_space(4.0);
                     let (total, by_spotify) = self.site.seen;
