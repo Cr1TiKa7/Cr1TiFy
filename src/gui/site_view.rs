@@ -27,6 +27,10 @@ pub(super) struct Site {
     pub(super) seen: (usize, usize),
     /// What the page said about itself last (address, state, errors).
     pub(super) info: String,
+    /// Make the view again before it is shown (a view made at the start may not paint).
+    pub(super) rebuild: bool,
+    /// Whether the view was made again for the login window that is open now.
+    pub(super) rebuilt: bool,
     pub(super) lists: Vec<Entry>,
     pub(super) loading: bool,
     pub(super) saving: Option<String>,
@@ -74,6 +78,8 @@ impl Site {
             scraped: Vec::new(),
             seen: (0, 0),
             info: String::new(),
+            rebuild: false,
+            rebuilt: false,
             lists: Vec::new(),
             loading: false,
             saving: None,
@@ -122,7 +128,15 @@ fn build_view(frame: &eframe::Frame, tx: std_mpsc::Sender<SiteMsg>, ctx: egui::C
 impl GuiApp {
     /// Creates the web view once the feature is on, hidden until the user has to log in.
     pub(super) fn start_site_view(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
-        if !self.site.on || self.site.view.is_some() || cfg!(test) {
+        if !self.site.on || cfg!(test) {
+            return;
+        }
+        if self.site.rebuild {
+            self.site.rebuild = false;
+            self.site.view = None;
+            self.site.shown = false;
+        }
+        if self.site.view.is_some() {
             return;
         }
         match build_view(frame, self.site.msg_tx.clone(), ctx.clone()) {
@@ -168,7 +182,9 @@ impl GuiApp {
                         }
                         Err(e) => {
                             // The page's own library may still know the lists, they stay.
-                            self.site.message = Some(if e.starts_with("rate limited") {
+                            self.site.message = Some(if e == "not_logged_in" {
+                                "The web player is not logged in to your account yet. Use \"Show the web player\" and \"Go to the login page\" and log in there.".to_owned()
+                            } else if e.starts_with("rate limited") {
                                 format!("Spotify limits the requests for now ({e}). The lists below are from the web player's library; try Reload later.")
                             } else {
                                 format!("The playlists could not be read: {e}")
@@ -200,7 +216,13 @@ impl GuiApp {
         let tx = self.site.tx.clone();
         tokio::spawn(async move {
             let client = spotify_site::site_client(&token);
-            let result = spotify_site::made_for_you(&client).await.map_err(|e| e.to_string());
+            // The web player also hands a token to visitors who are not logged in: it has no
+            // account behind it, which shows right here.
+            let result = match client.me().await {
+                Ok(_) => spotify_site::made_for_you(&client).await.map_err(|e| e.to_string()),
+                Err(crate::error::Error::RateLimited(wait)) => Err(format!("rate limited, retry after {wait:?}")),
+                Err(_) => Err("not_logged_in".to_owned()),
+            };
             let _ = tx.send(Answer::Lists(result));
         });
     }
@@ -307,18 +329,21 @@ impl GuiApp {
                     let info = if self.site.info.is_empty() { "The page has not reported yet." } else { self.site.info.as_str() };
                     ui.label(rich(format!("Page: {info}"), 11.0, Color32::GRAY));
                 });
-            if let (Some(view), Some(r)) = (&self.site.view, rect) {
-                // The page was loaded while the view was a hidden pixel, where it may stay
-                // blank: load it again once it has its real size.
+            // A view made at the start of the program may not paint: the first time the login
+            // window opens it is made again (the login stays in its profile folder).
+            if !self.site.shown && !self.site.rebuilt && self.site.view.is_some() {
+                self.site.rebuild = true;
+                self.site.rebuilt = true;
+                ctx.request_repaint();
+            } else if let (Some(view), Some(r)) = (&self.site.view, rect) {
                 if !self.site.shown {
-                    let _ = view.load_url(spotify_site::SITE_URL);
+                    let _ = view.focus();
                 }
                 let _ = view.set_bounds(wry::Rect {
                     position: LogicalPosition::new(f64::from(r.min.x), f64::from(r.min.y)).into(),
                     size: LogicalSize::new(f64::from(r.width()), f64::from(r.height())).into(),
                 });
                 let _ = view.set_visible(true);
-                let _ = view.focus();
                 self.site.shown = true;
             }
             if let Some(view) = &self.site.view {
@@ -333,6 +358,9 @@ impl GuiApp {
             if !open {
                 self.site.connect_open = false;
             }
+        }
+        if !self.site.connect_open {
+            self.site.rebuilt = false;
         }
         if !self.site.connect_open && self.site.shown {
             if let Some(view) = &self.site.view {
