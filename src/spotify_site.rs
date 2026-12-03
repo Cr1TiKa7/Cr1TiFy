@@ -10,13 +10,14 @@
 //! switches it on. The token is only kept in memory, nothing is decrypted, and the audio still
 //! comes from the player of the window.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::future::Future;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
 use crate::auth::{Session, Token};
 use crate::client::Client;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::models::{Playlist, Track};
 
 /// The page that holds the library and the web player.
@@ -25,10 +26,43 @@ pub const SITE_URL: &str = "https://open.spotify.com";
 pub const SITE_HOST: &str = "open.spotify.com";
 /// Spotify's own playlists have ids that start like this.
 const MADE_PREFIX: &str = "37i9dQZ";
+/// The playlists of Spotify that are wanted, told by a word in their name: the mixtapes, the
+/// Release Radar and the year reviews. Radios, "This Is" lists, moods and the like are left out.
+const WANTED: [&str; 6] = ["mixtape", "release radar", "top songs", "jahresrückblick", "rückblick", "wrapped"];
+
+/// Whether a playlist of Spotify is one of the wanted kinds.
+pub fn wanted(name: &str) -> bool {
+    let name = name.to_lowercase().replace('-', " ");
+    WANTED.iter().any(|w| name.contains(w))
+}
+
 /// How many pages of 50 the list of playlists reads, at most.
 const MAX_PAGES: u32 = 8;
 /// How many songs a copy takes, at most.
 const MAX_SONGS: u32 = 300;
+/// How often a request is tried again after a rate limit, and the longest wait that is worth it.
+const RETRIES: u32 = 3;
+const MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// Runs a request and tries it again after a short rate limit (the page of the web player
+/// uses the same token and can use up the budget for a moment).
+async fn patiently<T, F, Fut>(mut request: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    let mut tries = 0;
+    loop {
+        match request().await {
+            Err(Error::RateLimited(wait)) if tries < RETRIES && wait <= MAX_WAIT => {
+                tries += 1;
+                let pad = if cfg!(test) { Duration::ZERO } else { Duration::from_secs(1) };
+                tokio::time::sleep(wait + pad).await;
+            }
+            other => return other,
+        }
+    }
+}
 
 /// Runs on every page of the view before the page's own scripts. It reports each bearer token
 /// the page sends to Spotify, and every 4 seconds the playlists of Spotify the page shows.
@@ -141,7 +175,7 @@ pub fn site_client(token: &str) -> Client {
 pub async fn made_for_you(client: &Client) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
     for page in 0..MAX_PAGES {
-        let items = client.my_playlists(50, page * 50).await?;
+        let items = patiently(|| client.my_playlists(50, page * 50)).await?;
         let last = items.items.len() < 50;
         out.extend(items.items.into_iter().filter_map(made_by_spotify));
         if last {
@@ -154,7 +188,7 @@ pub async fn made_for_you(client: &Client) -> Result<Vec<Entry>> {
 fn made_by_spotify(p: Playlist) -> Option<Entry> {
     let owner_is_spotify = p.owner.as_ref().is_some_and(|o| o.id == "spotify");
     let id = p.id?;
-    (owner_is_spotify || id.starts_with(MADE_PREFIX)).then_some(Entry { id, name: p.name })
+    ((owner_is_spotify || id.starts_with(MADE_PREFIX)) && wanted(&p.name)).then_some(Entry { id, name: p.name })
 }
 
 /// The songs of a playlist, up to a limit.
@@ -162,7 +196,7 @@ pub async fn songs(client: &Client, id: &str) -> Result<Vec<Track>> {
     let mut out = Vec::new();
     let mut offset = 0;
     while offset < MAX_SONGS {
-        let page = client.playlist_items(id, 100, offset).await?;
+        let page = patiently(|| client.playlist_items(id, 100, offset)).await?;
         let got = page.items.len() as u32;
         out.extend(page.items.into_iter().filter_map(|i| i.item).filter(|t| t.uri.starts_with("spotify:track:")));
         if got < 100 {
@@ -173,8 +207,9 @@ pub async fn songs(client: &Client, id: &str) -> Result<Vec<Track>> {
     Ok(out)
 }
 
-/// Joins the playlists the API listed and the ones the page showed. The API's names win,
-/// the page fills in the rest; the order is the API's first.
+/// Joins the playlists the API listed and the ones the page showed, and keeps the wanted
+/// kinds. The API's names win, the page fills in the rest; the order is the API's first. A
+/// list without any name cannot be told from a radio and is left out.
 pub fn merge(api: Vec<Entry>, page: &[Entry]) -> Vec<Entry> {
     let mut out = api;
     for e in page {
@@ -184,11 +219,7 @@ pub fn merge(api: Vec<Entry>, page: &[Entry]) -> Vec<Entry> {
             None => out.push(e.clone()),
         }
     }
-    for e in &mut out {
-        if e.name.trim().is_empty() {
-            e.name = "Playlist by Spotify".into();
-        }
-    }
+    out.retain(|e| wanted(&e.name));
     out
 }
 
@@ -223,12 +254,22 @@ mod tests {
 
     #[test]
     fn api_and_page_lists_are_joined_once() {
-        let api = vec![Entry { id: "a".into(), name: "Discover Weekly".into() }, Entry { id: "b".into(), name: String::new() }];
-        let page = [Entry { id: "b".into(), name: "Daily Mix 1".into() }, Entry { id: "c".into(), name: String::new() }];
+        let e = |id: &str, name: &str| Entry { id: id.into(), name: name.into() };
+        let api = vec![e("a", "Release Radar"), e("b", ""), e("r", "Metal Radio")];
+        let page = [e("b", "Mixtape 1"), e("c", ""), e("d", "Deine Top-Songs 2025")];
         let merged = merge(api, &page);
-        assert_eq!(merged.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
-        assert_eq!(merged[1].name, "Daily Mix 1");
-        assert_eq!(merged[2].name, "Playlist by Spotify");
+        assert_eq!(merged.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a", "b", "d"]);
+        assert_eq!(merged[1].name, "Mixtape 1");
+    }
+
+    #[test]
+    fn only_mixtapes_the_release_radar_and_year_reviews_are_wanted() {
+        for name in ["Release Radar", "Mixtape 3", "Your Top Songs 2025", "Deine Top-Songs 2025", "Dein Jahresrückblick", "Wrapped 2025"] {
+            assert!(wanted(name), "{name}");
+        }
+        for name in ["Metal Radio", "Song Radio", "This Is Muse", "Chill Mix", "Discover Weekly", "On Repeat", ""] {
+            assert!(!wanted(name), "{name}");
+        }
     }
 
     #[test]
@@ -237,19 +278,20 @@ mod tests {
     }
 
     #[test]
-    fn spotify_made_lists_are_told_by_owner_or_id() {
-        let list = |id: &str, owner: &str| Playlist {
+    fn spotify_made_lists_are_told_by_owner_or_id_and_by_kind() {
+        let list = |id: &str, owner: &str, name: &str| Playlist {
             id: Some(id.into()),
-            name: "n".into(),
+            name: name.into(),
             uri: String::new(),
             description: None,
             owner: Some(crate::models::PlaylistOwner { id: owner.into(), display_name: None }),
             tracks: None,
             images: Vec::new(),
         };
-        assert!(made_by_spotify(list("x1", "spotify")).is_some());
-        assert!(made_by_spotify(list("37i9dQZF1abc", "someone")).is_some());
-        assert!(made_by_spotify(list("x1", "someone")).is_none());
+        assert!(made_by_spotify(list("x1", "spotify", "Release Radar")).is_some());
+        assert!(made_by_spotify(list("37i9dQZF1abc", "someone", "Mixtape 2")).is_some());
+        assert!(made_by_spotify(list("x1", "spotify", "Metal Radio")).is_none());
+        assert!(made_by_spotify(list("x1", "someone", "Release Radar")).is_none());
     }
 
     #[tokio::test]
@@ -257,5 +299,25 @@ mod tests {
         let client = site_client("abc");
         assert_eq!(client.token().await.unwrap(), "abc");
         assert!(client.store().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_short_rate_limit_is_waited_out_and_a_long_one_is_not() {
+        let mut calls = 0;
+        let got = patiently(|| {
+            calls += 1;
+            let c = calls;
+            async move { if c < 3 { Err(Error::RateLimited(Duration::ZERO)) } else { Ok(c) } }
+        })
+        .await;
+        assert_eq!(got.unwrap(), 3);
+        let mut calls = 0;
+        let got: Result<u32> = patiently(|| {
+            calls += 1;
+            async { Err(Error::RateLimited(Duration::from_secs(50_000))) }
+        })
+        .await;
+        assert!(matches!(got, Err(Error::RateLimited(_))));
+        assert_eq!(calls, 1);
     }
 }

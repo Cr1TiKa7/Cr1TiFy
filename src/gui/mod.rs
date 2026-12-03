@@ -3875,12 +3875,12 @@ mod tests {
         // Connected: the list shows, the page's own names fill the gaps and a copy can start.
         gui.site.connect_open = false;
         gui.site.token = Some("t".repeat(50));
-        gui.site.scraped = vec![Entry { id: "37i9dQZ2".into(), name: "Daily Mix 2".into() }];
-        gui.site.tx.send(site_view::Answer::Lists(Ok(vec![Entry { id: "37i9dQZ1".into(), name: "Discover Weekly".into() }, Entry { id: "37i9dQZ2".into(), name: String::new() }]))).unwrap();
+        gui.site.scraped = vec![Entry { id: "37i9dQZ2".into(), name: "Mixtape 2".into() }];
+        gui.site.tx.send(site_view::Answer::Lists(Ok(vec![Entry { id: "37i9dQZ1".into(), name: "Release Radar".into() }, Entry { id: "37i9dQZ2".into(), name: String::new() }]))).unwrap();
         gui.run_command(palette_view::Cmd::SpotifyLists);
         assert!(gui.site.page_open);
         frame(&mut gui, &ctx);
-        assert_eq!(gui.site.lists.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Discover Weekly", "Daily Mix 2"]);
+        assert_eq!(gui.site.lists.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Release Radar", "Mixtape 2"]);
         gui.site.tx.send(site_view::Answer::Failed("no".into())).unwrap();
         frame(&mut gui, &ctx);
         assert_eq!(gui.site.message.as_deref(), Some("no"));
