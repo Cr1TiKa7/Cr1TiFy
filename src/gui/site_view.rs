@@ -12,6 +12,8 @@ use crate::spotify_site::{self, Entry, SiteMsg};
 pub(super) enum Answer {
     Lists(std::result::Result<spotify_site::Found, String>),
     Saved(String),
+    /// A run of the copies is over: the lists that were updated, what went wrong and the new state.
+    Synced { done: Vec<String>, failed: Vec<String>, sync: spotify_site::Sync },
     Failed(String),
 }
 
@@ -31,6 +33,15 @@ pub(super) struct Site {
     pub(super) rebuild: bool,
     /// Whether the view was made again for the login window that is open now.
     pub(super) rebuilt: bool,
+    /// The copies kept up to date every hour: the switch, the state, whether a run is on, when
+    /// the token came and when it is tried next.
+    pub(super) auto: bool,
+    pub(super) sync: spotify_site::Sync,
+    pub(super) syncing: bool,
+    pub(super) token_at: Option<Instant>,
+    pub(super) next_try: Instant,
+    pub(super) reload_asked: Option<Instant>,
+    pub(super) sync_note: Option<String>,
     pub(super) lists: Vec<Entry>,
     pub(super) loading: bool,
     pub(super) saving: Option<String>,
@@ -51,6 +62,31 @@ fn file() -> Option<std::path::PathBuf> {
 /// Whether the feature is switched on (it is off until the user does it).
 pub(super) fn load_on() -> bool {
     file().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|t| t.trim() == "on")
+}
+
+fn auto_file() -> Option<std::path::PathBuf> {
+    crate::equalizer::config_dir().map(|d| d.join("gui-spotify-site-auto.txt"))
+}
+
+/// Whether the copies are kept up to date (they are, once the feature is on).
+fn load_auto() -> bool {
+    auto_file().and_then(|p| std::fs::read_to_string(p).ok()).is_none_or(|t| t.trim() != "off")
+}
+
+fn save_auto(on: bool) {
+    if cfg!(test) {
+        return;
+    }
+    if let Some(path) = auto_file() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, if on { "on" } else { "off" });
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn save_on(on: bool) {
@@ -80,6 +116,13 @@ impl Site {
             info: String::new(),
             rebuild: false,
             rebuilt: false,
+            auto: if cfg!(test) { true } else { load_auto() },
+            sync: if cfg!(test) { spotify_site::Sync::default() } else { spotify_site::Sync::load() },
+            syncing: false,
+            token_at: None,
+            next_try: Instant::now(),
+            reload_asked: None,
+            sync_note: None,
             lists: Vec::new(),
             loading: false,
             saving: None,
@@ -156,6 +199,7 @@ impl GuiApp {
                 SiteMsg::Token(token) => {
                     let first = self.site.token.is_none();
                     self.site.token = Some(token);
+                    self.site.token_at = Some(Instant::now());
                     // Only the first token closes the login: later ones come while the user looks
                     // at the page again (to let its library show).
                     if first && self.site.connect_open {
@@ -197,12 +241,27 @@ impl GuiApp {
                     self.app.apply(Msg::Notice(format!("Saved a copy: {name}")));
                     self.run(vec![Action::LoadPlaylists]);
                 }
+                Answer::Synced { done, failed, sync } => {
+                    self.site.syncing = false;
+                    self.site.sync = sync;
+                    if failed.is_empty() {
+                        self.site.next_try = Instant::now();
+                        self.site.sync_note = Some(format!("Updated: {}", if done.is_empty() { "nothing to update".to_owned() } else { done.join(", ") }));
+                    } else {
+                        self.site.next_try = Instant::now() + Duration::from_secs(600);
+                        self.site.sync_note = Some(format!("Not all copies were updated ({}). Trying again in 10 minutes.", failed.join("; ")));
+                    }
+                    if !done.is_empty() {
+                        self.run(vec![Action::LoadPlaylists]);
+                    }
+                }
                 Answer::Failed(e) => {
                     self.site.saving = None;
                     self.site.message = Some(e);
                 }
             }
         }
+        self.sync_when_due();
         // The page shows the library a moment after it loads: lists it found join the others.
         if !self.site.scraped.is_empty() {
             let merged = spotify_site::merge(std::mem::take(&mut self.site.lists), &self.site.scraped);
@@ -224,6 +283,69 @@ impl GuiApp {
                 Err(_) => Err("not_logged_in".to_owned()),
             };
             let _ = tx.send(Answer::Lists(result));
+        });
+    }
+
+    /// Brings the copies up to date once an hour. The token of the page lasts about an hour,
+    /// so when it is old the page is loaded again to get a fresh one.
+    fn sync_when_due(&mut self) {
+        if !self.site.on || !self.site.auto || self.site.syncing || cfg!(test) || Instant::now() < self.site.next_try {
+            return;
+        }
+        let Some(at) = self.site.token_at else { return };
+        if !self.site.sync.due(now_secs()) {
+            return;
+        }
+        if at.elapsed() < Duration::from_secs(45 * 60) {
+            self.start_sync();
+        } else if self.site.reload_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
+            self.site.reload_asked = Some(Instant::now());
+            if let Some(view) = &self.site.view {
+                let _ = view.load_url(spotify_site::SITE_URL);
+            }
+        }
+    }
+
+    /// Makes or updates one playlist of the user for each wanted list of Spotify.
+    pub(super) fn start_sync(&mut self) {
+        let Some(token) = self.site.token.clone() else { return };
+        if self.site.syncing {
+            return;
+        }
+        self.site.syncing = true;
+        self.site.sync_note = Some("Updating the copies...".into());
+        let tx = self.site.tx.clone();
+        let own = self.client.clone();
+        let scraped = self.site.scraped.clone();
+        let mut sync = self.site.sync.clone();
+        tokio::spawn(async move {
+            let site = spotify_site::site_client(&token);
+            let lists = match site.me().await {
+                Ok(_) => spotify_site::made_for_you(&site).await,
+                Err(_) => {
+                    let _ = tx.send(Answer::Synced { done: Vec::new(), failed: vec!["the web player is not logged in".into()], sync });
+                    return;
+                }
+            };
+            let lists = match lists {
+                Ok(found) => spotify_site::merge(found.lists, &scraped),
+                Err(e) => {
+                    let _ = tx.send(Answer::Synced { done: Vec::new(), failed: vec![e.to_string()], sync });
+                    return;
+                }
+            };
+            let (mut done, mut failed) = (Vec::new(), Vec::new());
+            for entry in lists.iter().filter(|e| spotify_site::wanted(&e.name)) {
+                match spotify_site::mirror(&site, &own, entry, &mut sync).await {
+                    Ok(_) => done.push(entry.name.clone()),
+                    Err(e) => failed.push(format!("{}: {e}", entry.name)),
+                }
+            }
+            if failed.is_empty() {
+                sync.last = now_secs();
+            }
+            sync.save();
+            let _ = tx.send(Answer::Synced { done, failed, sync });
         });
     }
 
@@ -290,6 +412,11 @@ impl GuiApp {
             }
         }
         if self.site.on {
+            let mut auto = self.site.auto;
+            if ui.checkbox(&mut auto, "Keep a playlist of each mixtape, Release Radar and year review up to date every hour").changed() {
+                self.site.auto = auto;
+                save_auto(auto);
+            }
             ui.horizontal(|ui| {
                 let label = if self.site.connected() { "Open the playlists" } else { "Connect to Spotify" };
                 if ui.button(label).clicked() {
@@ -375,6 +502,7 @@ impl GuiApp {
         let mut open = true;
         let mut copy = None;
         let mut reload = false;
+        let mut sync_now = false;
         let mut log_out = false;
         egui::Window::new("Playlists made by Spotify")
             .id(egui::Id::NULL.with("site page"))
@@ -431,8 +559,19 @@ impl GuiApp {
                     ui.add_space(6.0);
                     ui.colored_label(Color32::LIGHT_RED, message);
                 }
+                if self.site.connected() {
+                    ui.add_space(6.0);
+                    let last = if self.site.sync.last == 0 { "never".to_owned() } else { format!("{} min ago", now_secs().saturating_sub(self.site.sync.last) / 60) };
+                    ui.label(rich(format!("Copies in your library: {} (updated {last}{}).", self.site.sync.copies.len(), if self.site.auto { ", every hour" } else { ", automatic updates are off" }), 12.0, Color32::GRAY));
+                    if let Some(note) = &self.site.sync_note {
+                        ui.label(rich(note.as_str(), 12.0, Color32::GRAY));
+                    }
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
+                    if self.site.connected() && ui.add_enabled(!self.site.syncing, egui::Button::new("Update the copies now")).clicked() {
+                        sync_now = true;
+                    }
                     if self.site.connected() && ui.button("Reload").clicked() {
                         reload = true;
                     }
@@ -449,6 +588,9 @@ impl GuiApp {
         }
         if reload {
             self.load_site_lists();
+        }
+        if sync_now {
+            self.start_sync();
         }
         if log_out {
             if let Some(view) = &self.site.view {

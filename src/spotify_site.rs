@@ -10,6 +10,7 @@
 //! switches it on. The token is only kept in memory, nothing is decrypted, and the audio still
 //! comes from the player of the window.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -246,6 +247,75 @@ pub fn merge(api: Vec<Entry>, page: &[Entry]) -> Vec<Entry> {
     out
 }
 
+/// How often the copies are brought up to date.
+pub const SYNC_EVERY: Duration = Duration::from_secs(3600);
+
+/// The copies that are kept up to date: the id of a list of Spotify and the id of the
+/// playlist of the user that mirrors it, and when the copies were last brought up to date.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct Sync {
+    #[serde(default)]
+    pub copies: BTreeMap<String, String>,
+    /// Unix seconds of the last complete run.
+    #[serde(default)]
+    pub last: u64,
+}
+
+fn sync_file() -> Option<std::path::PathBuf> {
+    crate::equalizer::config_dir().map(|d| d.join("spotify-site-copies.json"))
+}
+
+impl Sync {
+    pub fn load() -> Self {
+        sync_file().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if cfg!(test) {
+            return;
+        }
+        if let Some(path) = sync_file() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Ok(text) = serde_json::to_string(self) {
+                let _ = std::fs::write(path, text);
+            }
+        }
+    }
+
+    /// Whether the copies are due: the last run is an hour ago or more.
+    pub fn due(&self, now_secs: u64) -> bool {
+        now_secs >= self.last + SYNC_EVERY.as_secs()
+    }
+}
+
+/// The name of the playlist that mirrors a list of Spotify.
+pub fn mirror_name(name: &str) -> String {
+    format!("{name} (Cr1TiFy)")
+}
+
+/// Puts the songs of one list of Spotify into its mirror, made the first time. A mirror the
+/// user deleted is made again. Returns how many songs it holds now.
+pub async fn mirror(site: &Client, own: &Client, entry: &Entry, sync: &mut Sync) -> Result<usize> {
+    let uris: Vec<String> = songs(site, &entry.id).await?.into_iter().map(|t| t.uri).collect();
+    if uris.is_empty() {
+        return Err(Error::Auth(format!("Spotify gave no songs for {}", entry.name)));
+    }
+    if let Some(copy) = sync.copies.get(&entry.id).cloned() {
+        match patiently(|| own.playlist_replace(&copy, &uris)).await {
+            Ok(()) => return Ok(uris.len()),
+            Err(Error::Api { status: 403 | 404, .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let list = own.create_playlist(&mirror_name(&entry.name), false, Some("Kept up to date by Cr1TiFy from a playlist made by Spotify")).await?;
+    let id = list.id.ok_or_else(|| Error::Auth("Spotify gave no id for the new playlist".into()))?;
+    own.playlist_add(&id, &uris).await?;
+    sync.copies.insert(entry.id.clone(), id);
+    Ok(uris.len())
+}
+
 /// The name of the copy: the list's name and the day, so each week has its own.
 pub fn copy_name(name: &str, day: u64) -> String {
     let (y, m, d) = crate::history::civil_from_days(day as i64);
@@ -295,6 +365,19 @@ mod tests {
         for name in ["Metal Radio", "Song Radio", "This Is Muse", "Chill Mix", "Your Top Songs 2025", "Deine Top-Songs 2025", "Discover Weekly", "On Repeat", ""] {
             assert!(!wanted(name), "{name}");
         }
+    }
+
+    #[test]
+    fn the_copies_are_due_every_hour_and_survive_a_round_trip() {
+        let mut sync = Sync::default();
+        assert!(sync.due(5000));
+        sync.last = 10_000;
+        assert!(!sync.due(10_000 + 3599) && sync.due(10_000 + 3600));
+        sync.copies.insert("37i9dQZ1".into(), "abc".into());
+        let text = serde_json::to_string(&sync).unwrap();
+        assert_eq!(serde_json::from_str::<Sync>(&text).unwrap(), sync);
+        assert_eq!(serde_json::from_str::<Sync>("{}").unwrap(), Sync::default());
+        assert_eq!(mirror_name("Mixtape 1"), "Mixtape 1 (Cr1TiFy)");
     }
 
     #[test]

@@ -3882,6 +3882,14 @@ mod tests {
         frame(&mut gui, &ctx);
         assert_eq!(gui.site.lists.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Release Radar", "Mixtape 2", "Metal Radio"]);
         assert_eq!(gui.site.seen, (12, 3));
+        // A finished run of the copies is taken in and told.
+        let mut sync = crate::spotify_site::Sync::default();
+        sync.copies.insert("37i9dQZ1".into(), "mine".into());
+        gui.site.syncing = true;
+        gui.site.tx.send(site_view::Answer::Synced { done: vec!["Release Radar".into()], failed: Vec::new(), sync }).unwrap();
+        frame(&mut gui, &ctx);
+        assert!(!gui.site.syncing && gui.site.sync.copies.len() == 1);
+        assert!(gui.site.sync_note.as_deref().is_some_and(|n| n.contains("Release Radar")));
         gui.site.tx.send(site_view::Answer::Failed("no".into())).unwrap();
         frame(&mut gui, &ctx);
         assert_eq!(gui.site.message.as_deref(), Some("no"));

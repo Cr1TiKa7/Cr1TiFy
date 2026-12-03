@@ -364,3 +364,39 @@ async fn playlist_add_at_sends_the_position() {
     assert!(seen[0].starts_with("POST /playlists/p/items "));
     assert!(seen[0].contains(r#""position":3"#) && seen[0].contains(r#""uris":["spotify:track:a"]"#));
 }
+
+#[tokio::test]
+async fn a_mirror_of_a_list_by_spotify_is_made_once_updated_and_made_again_when_deleted() {
+    use cr1tify::spotify_site::{self, Entry, Sync};
+    let songs = r#"{"items":[{"track":{"name":"A","uri":"spotify:track:1","duration_ms":1000}},{"track":{"name":"B","uri":"spotify:track:2","duration_ms":1000}}],"total":2}"#;
+    let entry = Entry { id: "37i9dQZ1".into(), name: "Mixtape 1".into() };
+    let mut sync = Sync::default();
+
+    // First run: the mirror is made and filled.
+    let (site_base, site_seen) = mock_server(vec![(200, songs)]).await;
+    let (own_base, own_seen) = mock_server(vec![(200, r#"{"id":"mine1","name":"Mixtape 1 (Cr1TiFy)"}"#), (200, "{}")]).await;
+    let site = Client::new(session(3600), None).with_base_urls(site_base.clone(), format!("{site_base}/token"));
+    let own = Client::new(session(3600), None).with_base_urls(own_base.clone(), format!("{own_base}/token"));
+    assert_eq!(spotify_site::mirror(&site, &own, &entry, &mut sync).await.unwrap(), 2);
+    assert_eq!(sync.copies.get("37i9dQZ1").map(String::as_str), Some("mine1"));
+    assert!(site_seen.lock().unwrap()[0].starts_with("GET /playlists/37i9dQZ1/items"));
+    let seen = own_seen.lock().unwrap().clone();
+    assert!(seen[0].starts_with("POST /me/playlists") && seen[0].contains("Mixtape 1 (Cr1TiFy)"));
+    assert!(seen[1].starts_with("POST /playlists/mine1/items"));
+
+    // Second run: the same playlist is replaced, nothing new is made.
+    let (site_base, _) = mock_server(vec![(200, songs)]).await;
+    let (own_base, own_seen) = mock_server(vec![(200, "{}")]).await;
+    let site = Client::new(session(3600), None).with_base_urls(site_base.clone(), format!("{site_base}/token"));
+    let own = Client::new(session(3600), None).with_base_urls(own_base.clone(), format!("{own_base}/token"));
+    spotify_site::mirror(&site, &own, &entry, &mut sync).await.unwrap();
+    assert!(own_seen.lock().unwrap()[0].starts_with("PUT /playlists/mine1/items"));
+
+    // The user deleted the mirror: it is made again under a new id.
+    let (site_base, _) = mock_server(vec![(200, songs)]).await;
+    let (own_base, _) = mock_server(vec![(404, r#"{"error":{"message":"Not found"}}"#), (200, r#"{"id":"mine2","name":"x"}"#), (200, "{}")]).await;
+    let site = Client::new(session(3600), None).with_base_urls(site_base.clone(), format!("{site_base}/token"));
+    let own = Client::new(session(3600), None).with_base_urls(own_base.clone(), format!("{own_base}/token"));
+    spotify_site::mirror(&site, &own, &entry, &mut sync).await.unwrap();
+    assert_eq!(sync.copies.get("37i9dQZ1").map(String::as_str), Some("mine2"));
+}
