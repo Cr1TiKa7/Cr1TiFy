@@ -110,8 +110,12 @@ pub const SCRIPT: &str = r#"(() => {
         else if (typeof b === 'string') { parsed = JSON.parse(b); variables = parsed.variables; }
       } catch (e) {}
       const id = pageId();
-      if (!id || !variables || variables.uri !== 'spotify:playlist:' + id) return null;
-      return { id, url, method, headers, parsed, variables };
+      const op = (parsed && parsed.operationName) || '?';
+      if (!id || !variables || variables.uri !== 'spotify:playlist:' + id) {
+        if (unmatched.length < 8) unmatched.push(op + '[' + Object.keys(variables || {}).join(',') + ']');
+        return null;
+      }
+      return { id, op, url, method, headers, parsed, variables };
     });
   };
   const issue = async (t, over) => {
@@ -126,11 +130,20 @@ pub const SCRIPT: &str = r#"(() => {
     return r.json();
   };
   const done = {}, started = {};
+  const unmatched = [];
   let lastError = '';
+  // How the addresses in an answer start (spotify:track, spotify:album, ...), for a report.
+  const kinds = json => {
+    const n = {};
+    walk(json, (k, v) => { if (k === 'uri' && typeof v === 'string') { const p = v.split(':').slice(0, 2).join(':'); n[p] = (n[p] || 0) + 1; } });
+    return Object.keys(n).map(k => k + 'x' + n[k]).join(' ');
+  };
   const answered = async (t, json) => {
     if (done[t.id]) return;
-    done[t.id] = true;
     const first = read(json);
+    // The page asks for more than the songs (details, recommendations): wait for the one with songs.
+    if (!first.uris.length) { lastError = t.op + ' had no songs: ' + (kinds(json) || 'no uri'); return; }
+    done[t.id] = true;
     const uris = first.uris.slice();
     let total = first.total, error = '';
     try {
@@ -157,7 +170,7 @@ pub const SCRIPT: &str = r#"(() => {
         if (!t) return;
         if (!started[t.id]) {
           started[t.id] = true;
-          setTimeout(() => { if (!done[t.id]) { done[t.id] = true; post({ type: 'songs', id: t.id, uris: [], total: 0, error: lastError || 'no answer' }); } }, 25000);
+          setTimeout(() => { if (!done[t.id]) { done[t.id] = true; post({ type: 'songs', id: t.id, uris: [], total: 0, error: (lastError || 'no answer') + ' | other: ' + unmatched.join(' ') }); } }, 25000);
         }
         if (!c) { lastError = 'the request failed'; return; }
         if (!c.ok) { lastError = 'HTTP ' + c.status; return; }
@@ -259,7 +272,7 @@ pub fn parse(body: &str) -> Option<SiteMsg> {
                 .filter(|u| u.strip_prefix("spotify:track:").is_some_and(plain_id))
                 .take(MAX_SONGS)
                 .collect();
-            Some(SiteMsg::Songs { id, uris, total: raw.total, error: raw.error.unwrap_or_default().chars().take(120).collect() })
+            Some(SiteMsg::Songs { id, uris, total: raw.total, error: raw.error.unwrap_or_default().chars().take(400).collect() })
         }
         _ => None,
     }
