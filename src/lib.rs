@@ -24,6 +24,7 @@ pub mod rediscover;
 pub mod history;
 pub mod stats;
 pub mod models;
+pub mod playlist_sort;
 pub mod plugins;
 pub mod webplayer;
 pub mod tui;

@@ -1743,7 +1743,7 @@ impl GuiApp {
                         if save.clicked() {
                             actions.push(Action::SaveMix { name, uris: view.tracks.iter().map(|t| t.uri.clone()).collect() });
                         }
-                    } else if view.tab != Tab::Albums && ui.button("Find duplicates").clicked() {
+                    } else if view.tab != Tab::Albums && ui.button("Clean up").on_hover_text("Find duplicates, sort the playlist").clicked() {
                         find_duplicates = true;
                     }
                     if ui.button("Back").clicked() {
@@ -3440,6 +3440,28 @@ mod tests {
         gui.mini_request = Some(false);
         frame(&mut gui, &ctx);
         assert!(!gui.mini);
+    }
+
+    #[tokio::test]
+    async fn the_cleanup_window_sorts_and_reports_what_happened() {
+        use crate::{duplicates::Report, playlist_sort::Applied};
+        use dedup_view::DedupEvent;
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        gui.dedup = Some(Dedup::new("p1", "spotify:playlist:p1", "Mix"));
+        gui.dedup_tx.send(("p1".into(), DedupEvent::Scanned(Ok(Report::default())))).unwrap();
+        gui.collect_dedup();
+        frame(&mut gui, &ctx);
+        // A playlist that cannot be sorted says why and stays open.
+        gui.dedup_tx.send(("p1".into(), DedupEvent::Sorted(Ok(Applied::Refused("local files".into()))))).unwrap();
+        gui.collect_dedup();
+        assert!(gui.dedup.is_some());
+        frame(&mut gui, &ctx);
+        // A finished sorting closes the window and says so.
+        gui.dedup_tx.send(("p1".into(), DedupEvent::Sorted(Ok(Applied::Sorted(12))))).unwrap();
+        gui.collect_dedup();
+        assert!(gui.dedup.is_none());
+        assert!(gui.app.status.as_ref().is_some_and(|s| s.text.starts_with("Sorted 12 songs of Mix by")));
     }
 
     #[tokio::test]

@@ -142,7 +142,7 @@ impl GuiApp {
         if let Some(view) = self.app.detail_view()
             && view.tab != Tab::Albums
         {
-            add(Cmd::FindDuplicates, "Find duplicates in this playlist");
+            add(Cmd::FindDuplicates, "Clean up this playlist (duplicates, sorting)");
         }
         for (i, source) in self.sources.iter().enumerate() {
             out.push(Entry { cmd: Cmd::Theme(i), title: format!("Theme: {}", source.name) });

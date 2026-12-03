@@ -505,6 +505,20 @@ impl Client {
         Ok(())
     }
 
+    /// Replaces the whole content of a playlist with these tracks, in this order. The first
+    /// 100 go in one call that clears the playlist, the rest is added behind them (each add
+    /// is tried twice, a track that gets lost here would be gone from the playlist).
+    pub async fn playlist_replace(&self, playlist_id: &str, uris: &[String]) -> Result<()> {
+        let first = uris.len().min(PLAYLIST_CHUNK);
+        self.send(Method::PUT, &format!("/playlists/{playlist_id}/items"), &[], Some(json!({ "uris": &uris[..first] }))).await?;
+        for chunk in uris[first..].chunks(PLAYLIST_CHUNK) {
+            if self.playlist_add(playlist_id, chunk).await.is_err() {
+                self.playlist_add(playlist_id, chunk).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Puts one track into a playlist at a 0-based place.
     pub async fn playlist_add_at(&self, playlist_id: &str, uri: &str, position: usize) -> Result<()> {
         self.send(
