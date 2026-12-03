@@ -153,6 +153,7 @@ impl GuiApp {
         if self.in_tray {
             // No frame is drawn, so what the frame normally does for the player is done here.
             self.pump(ctx);
+            self.pump_plugins();
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         let left = self.sleep_at.map_or(0, |at| at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60) as u32);
