@@ -10,7 +10,7 @@ use crate::spotify_site::{self, Entry, SiteMsg};
 
 /// What the background tasks of this feature report.
 pub(super) enum Answer {
-    Lists(std::result::Result<Vec<Entry>, String>),
+    Lists(std::result::Result<spotify_site::Found, String>),
     Saved(String),
     Failed(String),
 }
@@ -23,6 +23,8 @@ pub(super) struct Site {
     /// The token of the web player, only kept in memory.
     pub(super) token: Option<String>,
     pub(super) scraped: Vec<Entry>,
+    /// How many playlists the account has and how many of them are by Spotify.
+    pub(super) seen: (usize, usize),
     pub(super) lists: Vec<Entry>,
     pub(super) loading: bool,
     pub(super) saving: Option<String>,
@@ -68,6 +70,7 @@ impl Site {
             msg_rx,
             token: None,
             scraped: Vec::new(),
+            seen: (0, 0),
             lists: Vec::new(),
             loading: false,
             saving: None,
@@ -132,7 +135,9 @@ impl GuiApp {
                 SiteMsg::Token(token) => {
                     let first = self.site.token.is_none();
                     self.site.token = Some(token);
-                    if self.site.connect_open {
+                    // Only the first token closes the login: later ones come while the user looks
+                    // at the page again (to let its library show).
+                    if first && self.site.connect_open {
                         self.site.connect_open = false;
                         self.site.page_open = true;
                     }
@@ -148,9 +153,10 @@ impl GuiApp {
                 Answer::Lists(result) => {
                     self.site.loading = false;
                     match result {
-                        Ok(api) => {
+                        Ok(found) => {
                             self.site.message = None;
-                            self.site.lists = spotify_site::merge(api, &self.site.scraped);
+                            self.site.seen = (found.total, found.lists.len());
+                            self.site.lists = spotify_site::merge(found.lists, &self.site.scraped);
                         }
                         Err(e) => {
                             // The page's own library may still know the lists, they stay.
@@ -325,19 +331,40 @@ impl GuiApp {
                 } else if self.site.loading {
                     ui.label("Reading the playlists...");
                 } else if self.site.lists.is_empty() {
-                    ui.label("Spotify showed no playlists of its own. They show up in your library of the web player once you have followed them, open Discover Weekly there once and try again.");
+                    ui.label("No playlists by Spotify yet.");
                 }
-                for entry in &self.site.lists {
+                let (wanted, others): (Vec<&Entry>, Vec<&Entry>) = self.site.lists.iter().partition(|e| spotify_site::wanted(&e.name));
+                let busy = self.site.saving.is_some();
+                let saving = self.site.saving.clone();
+                let mut row = |ui: &mut egui::Ui, entry: &Entry| {
                     ui.horizontal(|ui| {
-                        ui.label(&entry.name);
+                        ui.label(if entry.name.trim().is_empty() { "(no name)" } else { entry.name.as_str() });
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            let busy = self.site.saving.is_some();
-                            let label = if self.site.saving.as_deref() == Some(entry.id.as_str()) { "Saving..." } else { "Save a copy" };
+                            let label = if saving.as_deref() == Some(entry.id.as_str()) { "Saving..." } else { "Save a copy" };
                             if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Makes a private playlist of your own with these songs").clicked() {
                                 copy = Some(entry.clone());
                             }
                         });
                     });
+                };
+                for entry in &wanted {
+                    row(ui, entry);
+                }
+                if wanted.is_empty() && self.site.connected() && !self.site.loading {
+                    ui.label("No mixtape, Release Radar or year review found.");
+                }
+                if !others.is_empty() {
+                    ui.add_space(6.0);
+                    egui::CollapsingHeader::new(format!("Other playlists by Spotify ({})", others.len())).show(ui, |ui| {
+                        for entry in &others {
+                            row(ui, entry);
+                        }
+                    });
+                }
+                if self.site.connected() && !self.site.loading {
+                    ui.add_space(4.0);
+                    let (total, by_spotify) = self.site.seen;
+                    ui.label(rich(format!("Your library has {total} playlists, {by_spotify} of them by Spotify, {} more seen on the page.", self.site.scraped.len()), 11.5, Color32::GRAY));
                 }
                 if let Some(message) = &self.site.message {
                     ui.add_space(6.0);
@@ -347,6 +374,9 @@ impl GuiApp {
                 ui.horizontal(|ui| {
                     if self.site.connected() && ui.button("Reload").clicked() {
                         reload = true;
+                    }
+                    if self.site.connected() && ui.button("Show the web player").on_hover_text("Opens the page again so its library shows, then Reload").clicked() {
+                        self.site.connect_open = true;
                     }
                     if ui.button("Log out of the web player").clicked() {
                         log_out = true;

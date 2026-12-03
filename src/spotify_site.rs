@@ -172,23 +172,31 @@ pub fn site_client(token: &str) -> Client {
 }
 
 /// Spotify's own playlists the account has in its library, from the API with the web token.
-pub async fn made_for_you(client: &Client) -> Result<Vec<Entry>> {
-    let mut out = Vec::new();
+pub async fn made_for_you(client: &Client) -> Result<Found> {
+    let mut found = Found::default();
     for page in 0..MAX_PAGES {
         let items = patiently(|| client.my_playlists(50, page * 50)).await?;
         let last = items.items.len() < 50;
-        out.extend(items.items.into_iter().filter_map(made_by_spotify));
+        found.total += items.items.len();
+        found.lists.extend(items.items.into_iter().filter_map(made_by_spotify));
         if last {
             break;
         }
     }
-    Ok(out)
+    Ok(found)
+}
+
+/// What reading the library gave: the playlists of Spotify and how many playlists there were.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub lists: Vec<Entry>,
+    pub total: usize,
 }
 
 fn made_by_spotify(p: Playlist) -> Option<Entry> {
     let owner_is_spotify = p.owner.as_ref().is_some_and(|o| o.id == "spotify");
     let id = p.id?;
-    ((owner_is_spotify || id.starts_with(MADE_PREFIX)) && wanted(&p.name)).then_some(Entry { id, name: p.name })
+    (owner_is_spotify || id.starts_with(MADE_PREFIX)).then_some(Entry { id, name: p.name })
 }
 
 /// The songs of a playlist, up to a limit.
@@ -207,9 +215,9 @@ pub async fn songs(client: &Client, id: &str) -> Result<Vec<Track>> {
     Ok(out)
 }
 
-/// Joins the playlists the API listed and the ones the page showed, and keeps the wanted
-/// kinds. The API's names win, the page fills in the rest; the order is the API's first. A
-/// list without any name cannot be told from a radio and is left out.
+/// Joins the playlists the API listed and the ones the page showed. The API's names win, the
+/// page fills in the rest; the order is the API's first. Which of them are wanted is up to
+/// [`wanted`]; a list without a name is never wanted.
 pub fn merge(api: Vec<Entry>, page: &[Entry]) -> Vec<Entry> {
     let mut out = api;
     for e in page {
@@ -219,7 +227,6 @@ pub fn merge(api: Vec<Entry>, page: &[Entry]) -> Vec<Entry> {
             None => out.push(e.clone()),
         }
     }
-    out.retain(|e| wanted(&e.name));
     out
 }
 
@@ -258,8 +265,9 @@ mod tests {
         let api = vec![e("a", "Release Radar"), e("b", ""), e("r", "Metal Radio")];
         let page = [e("b", "Mixtape 1"), e("c", ""), e("d", "Dein Jahresrückblick")];
         let merged = merge(api, &page);
-        assert_eq!(merged.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a", "b", "d"]);
+        assert_eq!(merged.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a", "b", "r", "c", "d"]);
         assert_eq!(merged[1].name, "Mixtape 1");
+        assert_eq!(merged.iter().filter(|e| wanted(&e.name)).count(), 3);
     }
 
     #[test]
@@ -290,7 +298,7 @@ mod tests {
         };
         assert!(made_by_spotify(list("x1", "spotify", "Release Radar")).is_some());
         assert!(made_by_spotify(list("37i9dQZF1abc", "someone", "Mixtape 2")).is_some());
-        assert!(made_by_spotify(list("x1", "spotify", "Metal Radio")).is_none());
+        assert!(made_by_spotify(list("x1", "spotify", "Metal Radio")).is_some(), "told apart later, by name");
         assert!(made_by_spotify(list("x1", "someone", "Release Radar")).is_none());
     }
 

@@ -3876,11 +3876,12 @@ mod tests {
         gui.site.connect_open = false;
         gui.site.token = Some("t".repeat(50));
         gui.site.scraped = vec![Entry { id: "37i9dQZ2".into(), name: "Mixtape 2".into() }];
-        gui.site.tx.send(site_view::Answer::Lists(Ok(vec![Entry { id: "37i9dQZ1".into(), name: "Release Radar".into() }, Entry { id: "37i9dQZ2".into(), name: String::new() }]))).unwrap();
+        gui.site.tx.send(site_view::Answer::Lists(Ok(crate::spotify_site::Found { lists: vec![Entry { id: "37i9dQZ1".into(), name: "Release Radar".into() }, Entry { id: "37i9dQZ2".into(), name: String::new() }, Entry { id: "37i9dQZ3".into(), name: "Metal Radio".into() }], total: 12 }))).unwrap();
         gui.run_command(palette_view::Cmd::SpotifyLists);
         assert!(gui.site.page_open);
         frame(&mut gui, &ctx);
-        assert_eq!(gui.site.lists.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Release Radar", "Mixtape 2"]);
+        assert_eq!(gui.site.lists.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Release Radar", "Mixtape 2", "Metal Radio"]);
+        assert_eq!(gui.site.seen, (12, 3));
         gui.site.tx.send(site_view::Answer::Failed("no".into())).unwrap();
         frame(&mut gui, &ctx);
         assert_eq!(gui.site.message.as_deref(), Some("no"));
