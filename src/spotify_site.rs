@@ -22,6 +22,8 @@ use crate::models::{Playlist, Track};
 
 /// The page that holds the library and the web player.
 pub const SITE_URL: &str = "https://open.spotify.com";
+/// The login page of Spotify, for when the page of the web player stays blank.
+pub const LOGIN_URL: &str = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
 /// The host the messages of the script are accepted from.
 pub const SITE_HOST: &str = "open.spotify.com";
 /// Spotify's own playlists have ids that start like this.

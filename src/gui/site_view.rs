@@ -276,6 +276,8 @@ impl GuiApp {
         if self.site.connect_open {
             let mut open = true;
             let mut rect = None;
+            let mut reload_page = false;
+            let mut login_page = false;
             egui::Window::new("Connect to Spotify")
                 .id(egui::Id::NULL.with("site connect"))
                 .collapsible(false)
@@ -284,10 +286,23 @@ impl GuiApp {
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.label("Log in below as in any browser. This window closes by itself once it is connected.");
-                    let (r, _) = ui.allocate_exact_size(vec2(840.0, 520.0), Sense::hover());
+                    ui.horizontal(|ui| {
+                        if ui.button("Reload the page").clicked() {
+                            reload_page = true;
+                        }
+                        if ui.button("Go to the login page").clicked() {
+                            login_page = true;
+                        }
+                    });
+                    let (r, _) = ui.allocate_exact_size(vec2(840.0, 490.0), Sense::hover());
                     rect = Some(r);
                 });
             if let (Some(view), Some(r)) = (&self.site.view, rect) {
+                // The page was loaded while the view was a hidden pixel, where it may stay
+                // blank: load it again once it has its real size.
+                if !self.site.shown {
+                    let _ = view.load_url(spotify_site::SITE_URL);
+                }
                 let _ = view.set_bounds(wry::Rect {
                     position: LogicalPosition::new(f64::from(r.min.x), f64::from(r.min.y)).into(),
                     size: LogicalSize::new(f64::from(r.width()), f64::from(r.height())).into(),
@@ -295,6 +310,14 @@ impl GuiApp {
                 let _ = view.set_visible(true);
                 let _ = view.focus();
                 self.site.shown = true;
+            }
+            if let Some(view) = &self.site.view {
+                if reload_page {
+                    let _ = view.load_url(spotify_site::SITE_URL);
+                }
+                if login_page {
+                    let _ = view.load_url(spotify_site::LOGIN_URL);
+                }
             }
             ctx.request_repaint_after(Duration::from_millis(100));
             if !open {
