@@ -152,7 +152,14 @@ impl GuiApp {
                             self.site.message = None;
                             self.site.lists = spotify_site::merge(api, &self.site.scraped);
                         }
-                        Err(e) => self.site.message = Some(format!("The playlists could not be read: {e}")),
+                        Err(e) => {
+                            // The page's own library may still know the lists, they stay.
+                            self.site.message = Some(if e.starts_with("rate limited") {
+                                format!("Spotify limits the requests for now ({e}). The lists below are from the web player's library; try Reload later.")
+                            } else {
+                                format!("The playlists could not be read: {e}")
+                            });
+                        }
                     }
                 }
                 Answer::Saved(name) => {
@@ -167,7 +174,7 @@ impl GuiApp {
             }
         }
         // The page shows the library a moment after it loads: lists it found join the others.
-        if !self.site.scraped.is_empty() && !self.site.lists.is_empty() {
+        if !self.site.scraped.is_empty() {
             let merged = spotify_site::merge(std::mem::take(&mut self.site.lists), &self.site.scraped);
             self.site.lists = merged;
         }
