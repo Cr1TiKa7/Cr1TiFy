@@ -123,6 +123,8 @@ pub enum Action {
     /// Looks up suggestions for a half typed search (artists, songs, albums, playlists).
     Suggest(String),
     AddToQueue(String),
+    /// Adds songs to one of the user's playlists (ID and name of the playlist).
+    AddToPlaylist { id: String, name: String, uris: Vec<String> },
     Like(String),
     Unlike(String),
     LoadDevices,

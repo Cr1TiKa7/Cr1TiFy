@@ -225,7 +225,7 @@ impl GuiApp {
                     for (i, track) in range.tracks.iter().take(show).enumerate() {
                         let image = track.album.as_ref().and_then(|a| crate::models::pick_image(&a.images, 64)).map(|i| i.url.clone());
                         let sub = track.artist_names();
-                        if self.stat_row(ui, ("track", i), i + 1, image.as_deref(), &track.name, &sub, false) {
+                        if self.stat_row(ui, ("track", i), i + 1, image.as_deref(), &track.name, &sub, false, Some(Subject::from_track(track))) {
                             actions.push(Action::Play(PlayTarget::Uris(vec![track.uri.clone()])));
                         }
                     }
@@ -238,7 +238,7 @@ impl GuiApp {
                     for (i, artist) in range.artists.iter().take(show).enumerate() {
                         let image = crate::models::pick_image(&artist.images, 64).map(|i| i.url.clone());
                         let sub = artist.genres.first().cloned().unwrap_or_default();
-                        if self.stat_row(ui, ("artist", i), i + 1, image.as_deref(), &artist.name, &sub, true) {
+                        if self.stat_row(ui, ("artist", i), i + 1, image.as_deref(), &artist.name, &sub, true, Some(Subject::from_artist(artist))) {
                             self.open_artist_page(artist, image.clone());
                         }
                     }
@@ -304,7 +304,7 @@ impl GuiApp {
                 for (i, played) in stats.recent.iter().take(SHORT_LIST).enumerate() {
                     let image = played.track.album.as_ref().and_then(|a| crate::models::pick_image(&a.images, 64)).map(|i| i.url.clone());
                     let sub = format!("{}  \u{b7}  {}", played.track.artist_names(), stats::ago(&played.played_at, now));
-                    if self.stat_row(ui, ("recent", i), i + 1, image.as_deref(), &played.track.name, &sub, false) {
+                    if self.stat_row(ui, ("recent", i), i + 1, image.as_deref(), &played.track.name, &sub, false, Some(Subject::from_track(&played.track))) {
                         actions.push(Action::Play(PlayTarget::Uris(vec![played.track.uri.clone()])));
                     }
                 }
@@ -318,9 +318,10 @@ impl GuiApp {
         self.theme.color(&["accent"], Color32::GREEN)
     }
 
-    /// One numbered row with a small image. Returns whether it was clicked.
+    /// One numbered row with a small image and the right-click menu of `subject` (what the
+    /// row shows). Returns whether it was clicked.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn stat_row(&mut self, ui: &mut egui::Ui, id: (&str, usize), rank: usize, image: Option<&str>, title: &str, subtitle: &str, round: bool) -> bool {
+    pub(super) fn stat_row(&mut self, ui: &mut egui::Ui, id: (&str, usize), rank: usize, image: Option<&str>, title: &str, subtitle: &str, round: bool, subject: Option<Subject>) -> bool {
         let th = self.theme.clone();
         let text = th.color(&["body"], Color32::WHITE);
         let muted = th.color(&["muted"], Color32::GRAY);
@@ -346,6 +347,14 @@ impl GuiApp {
         let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(rect.left() + 84.0, rect.top()), rect.right_bottom()));
         clip.text(pos2(rect.left() + 84.0, rect.center().y - 8.0), Align2::LEFT_CENTER, title, FontId::proportional(14.0), text);
         clip.text(pos2(rect.left() + 84.0, rect.center().y + 9.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(12.0), muted);
+        if let Some(subject) = subject {
+            let (mut actions, mut intent) = (Vec::new(), None);
+            resp.context_menu(|ui| self.subject_menu(ui, &subject, &mut actions, &mut intent));
+            self.run(actions);
+            if intent.is_some() {
+                self.menu_intent = intent;
+            }
+        }
         resp.clicked()
     }
 

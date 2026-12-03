@@ -493,7 +493,7 @@ impl GuiApp {
                 ui.add_space(6.0);
                 for (i, track) in songs.iter().take(OVERVIEW_SONGS).enumerate() {
                     let image = track.album.as_ref().and_then(|a| image_url(&a.images));
-                    if self.stat_row(ui, ("sres", i), i + 1, image.as_deref(), &track.name, &track.artist_names(), false) {
+                    if self.stat_row(ui, ("sres", i), i + 1, image.as_deref(), &track.name, &track.artist_names(), false, Some(Subject::from_track(track))) {
                         actions.push(Action::Play(PlayTarget::Uris(songs.iter().skip(i).map(|t| t.uri.clone()).collect())));
                     }
                 }

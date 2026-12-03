@@ -113,7 +113,7 @@ impl GuiApp {
                     Some(t) => {
                         let image = t.album.as_ref().and_then(|a| crate::models::pick_image(&a.images, 64)).map(|i| i.url.clone());
                         let sub = t.artist_names();
-                        self.stat_row(ui, ("queue now", 0), 0, image.as_deref(), &t.name, &sub, false);
+                        self.stat_row(ui, ("queue now", 0), 0, image.as_deref(), &t.name, &sub, false, Some(Subject::from_track(&t)));
                     }
                     None => {
                         ui.label(rich("Nothing is playing.", 13.0, muted));
@@ -129,7 +129,7 @@ impl GuiApp {
                 for (i, t) in tracks.iter().take(LIST_MAX).enumerate() {
                     let image = t.album.as_ref().and_then(|a| crate::models::pick_image(&a.images, 64)).map(|i| i.url.clone());
                     let sub = t.artist_names();
-                    if self.stat_row(ui, ("queue", i), i + 1, image.as_deref(), &t.name, &sub, false) {
+                    if self.stat_row(ui, ("queue", i), i + 1, image.as_deref(), &t.name, &sub, false, Some(Subject::from_track(t))) {
                         let uris: Vec<String> = tracks[i..].iter().take(PLAY_BATCH).map(|t| t.uri.clone()).collect();
                         actions.push(Action::Play(PlayTarget::Uris(uris)));
                     }

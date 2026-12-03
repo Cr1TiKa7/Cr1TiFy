@@ -330,6 +330,10 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
             client.add_to_queue(&uri, None).await?;
             return Ok(Some(Msg::Notice("Added to the queue".into())));
         }
+        Action::AddToPlaylist { id, name, uris } => {
+            client.playlist_add(&id, &uris).await?;
+            return Ok(Some(Msg::Notice(format!("Added to {name}"))));
+        }
         Action::Like(uri) => {
             client.save_to_library(&[uri]).await?;
             return Ok(Some(Msg::Notice("Added to Liked Songs".into())));

@@ -68,7 +68,7 @@ impl GuiApp {
                         _ => "Album",
                     };
                     let image = image_url(&album.images);
-                    if self.stat_row(ui, ("release", i), 0, image.as_deref(), &album.name, &format!("{date}  \u{b7}  {artists}  \u{b7}  {kind}"), false) {
+                    if self.stat_row(ui, ("release", i), 0, image.as_deref(), &album.name, &format!("{date}  \u{b7}  {artists}  \u{b7}  {kind}"), false, Some(Subject::from_album(album))) {
                         open = Some(i);
                     }
                 }

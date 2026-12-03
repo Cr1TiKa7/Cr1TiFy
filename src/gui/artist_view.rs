@@ -128,7 +128,7 @@ impl GuiApp {
                     for (i, track) in view.tracks.iter().take(POPULAR).enumerate() {
                         let image = track.album.as_ref().and_then(|a| image_url(&a.images));
                         let album = track.album.as_ref().map(|a| a.name.as_str()).unwrap_or("");
-                        if self.stat_row(ui, ("atrack", i), i + 1, image.as_deref(), &track.name, album, false) {
+                        if self.stat_row(ui, ("atrack", i), i + 1, image.as_deref(), &track.name, album, false, Some(Subject::from_track(track))) {
                             let uris = view.tracks.iter().skip(i).map(|t| t.uri.clone()).collect();
                             actions.push(Action::Play(PlayTarget::Uris(uris)));
                         }

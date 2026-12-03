@@ -20,6 +20,7 @@ mod icons;
 mod login_view;
 mod lyrics_view;
 mod media_keys;
+mod menu_view;
 mod mini_view;
 mod now_view;
 mod output_view;
@@ -65,6 +66,7 @@ use crate::release_radar;
 use icons::Icon;
 use update_view::{UpdateMsg, UpdateState};
 use dedup_view::{Dedup, DedupAnswer};
+use menu_view::{Intent, Subject};
 use palette_view::Palette;
 use plugin_view::Plugins;
 use quick_view::{Quick, QuickOpen};
@@ -620,6 +622,8 @@ struct GuiApp {
     /// The bars of the visualizer on the Now Playing page, and whether it is switched on.
     viz_levels: [f32; crate::webplayer::SPECTRUM_BINS],
     viz_on: bool,
+    /// Where a right-click menu entry wants to go, carried out at the end of the frame.
+    menu_intent: Option<Intent>,
     /// Whether the listener for the media keys of the keyboard runs.
     media_keys_started: bool,
     /// The volume before the speaker icon muted the sound, to come back to.
@@ -801,6 +805,7 @@ impl GuiApp {
             notify_releases: release_radar::notify_enabled(),
             viz_levels: [0.0; crate::webplayer::SPECTRUM_BINS],
             viz_on: viz_view::load_on(),
+            menu_intent: None,
             disco: artist_view::Disco::default(),
             list_filter_key: String::new(),
             confirm_logout: false,
@@ -1257,6 +1262,9 @@ impl GuiApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.draw_content(ui));
+        if let Some(intent) = self.menu_intent.take() {
+            self.apply_intent(intent);
+        }
         self.draw_picker(&ctx);
         self.draw_dedup(&ctx);
         self.draw_quick(&ctx);
@@ -1957,6 +1965,7 @@ impl GuiApp {
                 } else if resp.clicked() {
                     actions.extend(self.app.select(i));
                 }
+                let subject = Subject::from_row(row);
                 resp.context_menu(|ui| {
                     actions.extend(self.app.select(i));
                     if ui.button("Play").clicked() {
@@ -1974,6 +1983,11 @@ impl GuiApp {
                     if ui.button("Unlike").clicked() {
                         actions.extend(self.app.unlike_selected());
                         ui.close();
+                    }
+                    let mut intent = None;
+                    self.menu_extras(ui, &subject, &mut actions, &mut intent);
+                    if intent.is_some() {
+                        self.menu_intent = intent;
                     }
                 });
             }
@@ -2093,6 +2107,14 @@ impl GuiApp {
         }
         if event.is_none() && resp.clicked() {
             event = Some(CardEvent::Open);
+        }
+        if let Some(subject) = Subject::from_card(card) {
+            let (mut actions, mut intent) = (Vec::new(), None);
+            resp.context_menu(|ui| self.subject_menu(ui, &subject, &mut actions, &mut intent));
+            self.run(actions);
+            if intent.is_some() {
+                self.menu_intent = intent;
+            }
         }
         event
     }
@@ -3438,6 +3460,69 @@ mod tests {
             frame(&mut gui, &ctx);
         }
         assert!(gui.viz_levels.iter().all(|l| *l == 0.0), "no sound, no bars");
+    }
+
+    #[tokio::test]
+    async fn the_menu_offers_only_own_playlists_and_its_entries_open_pages() {
+        let mut gui = gui();
+        let mut other = playlist("x");
+        other.owner = Some(PlaylistOwner { id: "someone".into(), display_name: Some("Someone".into()) });
+        gui.app.playlists = vec![playlist("a"), other];
+        assert_eq!(gui.own_playlists().len(), 2, "all of them while the name is unknown");
+        gui.app.user_name = Some("Pascal".into());
+        assert_eq!(gui.own_playlists(), vec![("a".to_owned(), "PL a".to_owned())]);
+
+        // An entry that goes to a playlist opens it, one for an unknown playlist does nothing.
+        gui.app.tab = Tab::Playing;
+        gui.apply_intent(Intent::OpenPlaylist("spotify:playlist:nope".into()));
+        assert_eq!(gui.app.tab, Tab::Playing);
+        gui.apply_intent(Intent::OpenPlaylist("spotify:playlist:a".into()));
+        assert_eq!(gui.library_tab, Tab::Playlists);
+        gui.apply_intent(Intent::Cleanup("spotify:playlist:a".into(), "PL a".into()));
+        assert!(gui.dedup.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_menu_of_every_kind_draws_and_clicks_nothing_by_itself() {
+        use menu_view::Subject;
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        let subjects: Vec<Subject> = [
+            "spotify:track:t",
+            "spotify:album:a",
+            "spotify:playlist:p",
+            "spotify:artist:r",
+            "cr1tify:mix:m",
+        ]
+        .iter()
+        .filter_map(|uri| Subject::from_uri(uri, "Name", None))
+        .collect();
+        assert_eq!(subjects.len(), 5);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 600.0))), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            for s in &subjects {
+                let (mut actions, mut intent) = (Vec::new(), None);
+                gui.subject_menu(ui, s, &mut actions, &mut intent);
+                assert!(actions.is_empty() && intent.is_none());
+            }
+        });
+        output.textures_delta.clear();
+    }
+
+    #[tokio::test]
+    async fn cards_rows_and_queue_draw_with_menus_in_place() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        gui.app.tab = Tab::Playing;
+        gui.show_queue = true;
+        gui.app.apply(Msg::Queue(Queue { currently_playing: None, queue: vec![track("q1"), track("q2")] }));
+        for tab in [Tab::Playing, Tab::Playlists, Tab::Albums, Tab::Liked, Tab::Artists] {
+            gui.app.tab = tab;
+            frame(&mut gui, &ctx);
+        }
+        assert!(gui.menu_intent.is_none(), "nothing was clicked");
     }
 
     #[tokio::test]

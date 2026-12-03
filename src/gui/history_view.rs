@@ -86,7 +86,7 @@ impl GuiApp {
                     ui.add_space(6.0);
                     for (i, top) in summary.tracks.iter().enumerate() {
                         let sub = format!("{}  \u{b7}  {} plays", top.detail, top.plays);
-                        if self.stat_row(ui, ("htrack", i), i + 1, None, &top.name, &sub, false) {
+                        if self.stat_row(ui, ("htrack", i), i + 1, None, &top.name, &sub, false, Subject::from_uri(&top.uri, &top.name, None)) {
                             actions.push(Action::Play(PlayTarget::Uris(vec![top.uri.clone()])));
                         }
                     }
