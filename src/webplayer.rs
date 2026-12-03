@@ -9,6 +9,7 @@
 //! * `GET  /p/<secret>/`        the player page
 //! * `GET  /p/<secret>/token`   a fresh access token for the SDK
 //! * `POST /p/<secret>/status`  progress and errors from the page, including the device ID
+//! * `POST /p/<secret>/spectrum` the sound spectrum for the visualizer (only while it is wanted)
 //!
 //! The secret is random per start, so no other page can read the token. When the SDK reports
 //! its device, it is registered as the fallback device of the [`Client`]: "play" works even
@@ -38,6 +39,42 @@ const MAX_REQUEST: usize = 64 * 1024;
 pub enum Notice {
     Info(String),
     Error(String),
+}
+
+/// How many bars the spectrum has, from low to high pitch.
+pub const SPECTRUM_BINS: usize = 48;
+/// The spectrum is only sent while the window asked for it this recently.
+const SPECTRUM_WANTED_MS: u64 = 2_000;
+/// An old spectrum (the sound stopped, another device plays) counts as none.
+const SPECTRUM_FRESH_MS: u64 = 1_000;
+
+static SPECTRUM: std::sync::Mutex<([u8; SPECTRUM_BINS], u64)> = std::sync::Mutex::new(([0; SPECTRUM_BINS], 0));
+static SPECTRUM_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Tells the player page that the window shows the visualizer: call it every frame it is shown.
+pub fn want_spectrum() {
+    SPECTRUM_ASKED.store(now_millis(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn spectrum_wanted() -> bool {
+    now_millis().saturating_sub(SPECTRUM_ASKED.load(std::sync::atomic::Ordering::Relaxed)) < SPECTRUM_WANTED_MS
+}
+
+/// The newest spectrum of the sound the built-in player makes, bars of 0 to 255, or `None`
+/// when there is none (nothing plays, or the sound comes from another device).
+pub fn spectrum() -> Option<[u8; SPECTRUM_BINS]> {
+    let (bins, at) = *SPECTRUM.lock().unwrap_or_else(|e| e.into_inner());
+    (now_millis().saturating_sub(at) < SPECTRUM_FRESH_MS).then_some(bins)
+}
+
+fn store_spectrum(body: &[u8]) {
+    if let Ok(bins) = <[u8; SPECTRUM_BINS]>::try_from(body) {
+        *SPECTRUM.lock().unwrap_or_else(|e| e.into_inner()) = (bins, now_millis());
+    }
 }
 
 const VOLUME_FILE: &str = "volume.txt";
@@ -155,7 +192,7 @@ pub type SharedOutput = Arc<std::sync::Mutex<Output>>;
 /// so it reports with `no-cors` and `eq_url` answers with a CORS header.
 pub fn hook_script(status_url: &str, eq_url: &str) -> String {
     let bands = crate::equalizer::BANDS.map(|b| b.to_string()).join(",");
-    HOOK.replace("__STATUS__", status_url).replace("__EQ__", eq_url).replace("__BANDS__", &bands)
+    HOOK.replace("__STATUS__", status_url).replace("__EQ__", eq_url).replace("__BANDS__", &bands).replace("__BARS__", &SPECTRUM_BINS.to_string())
 }
 
 const HOOK: &str = r#"(() => {
@@ -243,6 +280,26 @@ const HOOK: &str = r#"(() => {
     };
     // The chain is built from what is switched on: equalizer, loudness balance, limiter. With
     // nothing on, the audio goes straight to the speakers.
+    // The visualizer listens to what leaves the chain. It is only read while the window shows it.
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048; analyser.smoothingTimeConstant = 0.55;
+    const spec = new Uint8Array(analyser.frequencyBinCount);
+    const specUrl = eqUrl.replace(/eq$/, 'spectrum');
+    const BARS = __BARS__, LOW = 40, HIGH = 16000;
+    let viz = false;
+    setInterval(() => {
+      if (!viz || ctx.state !== 'running') return;
+      analyser.getByteFrequencyData(spec);
+      const nyquist = ctx.sampleRate / 2, out = new Uint8Array(BARS);
+      for (let i = 0; i < BARS; i++) {
+        const lo = LOW * Math.pow(HIGH / LOW, i / BARS), hi = LOW * Math.pow(HIGH / LOW, (i + 1) / BARS);
+        const a = Math.floor(lo / nyquist * spec.length), b = Math.max(a + 1, Math.ceil(hi / nyquist * spec.length));
+        let m = 0;
+        for (let k = a; k < b && k < spec.length; k++) m = Math.max(m, spec[k]);
+        out[i] = m;
+      }
+      fetch(specUrl, { method: 'POST', mode: 'no-cors', body: out }).catch(() => {});
+    }, 50);
     const route = (eq, level, lim) => {
       const key = [eq, level, lim].join();
       if (key === on) return;
@@ -256,9 +313,11 @@ const HOOK: &str = r#"(() => {
       let prev = src;
       nodes.forEach(n => { prev.connect(n); prev = n; });
       prev.connect(ctx.destination);
+      prev.connect(analyser);
     };
     route(false, 0, false);
     const poll = () => fetch(eqUrl, { cache: 'no-store' }).then(r => r.json()).then(s => {
+      viz = !!s.viz;
       if ((s.output || '') !== wantSink) { wantSink = s.output || ''; useSink(); }
       const key = JSON.stringify(s);
       if (key !== last) {
@@ -428,12 +487,17 @@ async fn route(
                 body["output"] = out.selected.clone().into();
                 body["refresh"] = out.refresh.into();
             }
+            body["viz"] = spectrum_wanted().into();
             let body = body.to_string();
             // The SDK frame is another origin and has to be allowed to read this.
             let mut reply = response("200 OK", "application/json", &body);
             let head_end = reply.windows(2).position(|w| w == b"\r\n").unwrap_or(0);
             reply.splice(head_end + 2..head_end + 2, b"Access-Control-Allow-Origin: *\r\n".iter().copied());
             reply
+        }
+        ("POST", "spectrum") => {
+            store_spectrum(&req.body);
+            response("204 No Content", "text/plain", "")
         }
         ("POST", "status") => {
             if let Ok(status) = serde_json::from_slice::<StatusBody>(&req.body) {
@@ -546,6 +610,7 @@ mod tests {
         let script = hook_script("http://127.0.0.1:1/p/x/status", "http://127.0.0.1:1/p/x/eq");
         assert!(script.contains("'http://127.0.0.1:1/p/x/status'") && script.contains("'http://127.0.0.1:1/p/x/eq'"));
         assert!(script.contains("freqs = [32,64,125,250,500,1000,2000,4000,8000,16000]"));
+        assert!(script.contains("const BARS = 48"));
         assert!(!script.contains("__"), "every placeholder is filled");
     }
 
@@ -568,6 +633,36 @@ mod tests {
         let mut out = String::new();
         s.read_to_string(&mut out).await.unwrap();
         out
+    }
+
+    #[tokio::test]
+    async fn the_spectrum_is_asked_for_and_taken_in_only_when_whole() {
+        let eq: SharedEq = Arc::new(std::sync::Mutex::new(crate::equalizer::Settings::default()));
+        let server = Server::bind(eq, SharedOutput::default()).await.unwrap();
+        let url = server.url().unwrap();
+        let port: u16 = url.split(':').nth(2).unwrap().split('/').next().unwrap().parse().unwrap();
+        let secret = server.secret.clone();
+        let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(|_| {});
+        tokio::spawn(server.serve(client(), notify));
+        let eq_request = format!("GET /p/{secret}/eq HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let get_eq = || request(port, &eq_request);
+
+        // Nobody asked yet: the page is told not to send.
+        SPECTRUM_ASKED.store(0, std::sync::atomic::Ordering::Relaxed);
+        assert!(get_eq().await.contains(r#""viz":false"#));
+        want_spectrum();
+        assert!(get_eq().await.contains(r#""viz":true"#));
+
+        // A whole spectrum is kept, a broken one is not.
+        let post = |body: &str| format!("POST /p/{secret}/spectrum HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        assert!(request(port, &post("short")).await.starts_with("HTTP/1.1 204"));
+        assert_eq!(spectrum(), None, "five bytes are no spectrum");
+        let whole = "A".repeat(SPECTRUM_BINS);
+        assert!(request(port, &post(&whole)).await.starts_with("HTTP/1.1 204"));
+        assert_eq!(spectrum(), Some([b'A'; SPECTRUM_BINS]));
+        // An old one counts as none.
+        SPECTRUM.lock().unwrap().1 = 1;
+        assert_eq!(spectrum(), None);
     }
 
     #[tokio::test]

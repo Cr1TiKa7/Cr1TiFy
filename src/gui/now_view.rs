@@ -57,6 +57,8 @@ impl GuiApp {
             paint_fill(ui.painter(), rect, 0.0, Fill::Gradient(p.tint, bottom), None);
         }
 
+        let accent = th.color(&["accent"], Color32::WHITE);
+        self.draw_visualizer(ui, rect, accent);
         let Some(track) = self.app.current_track().cloned() else {
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Play a song to see it here", FontId::proportional(20.0), dim);
             self.draw_now_buttons(ui, rect);
@@ -116,6 +118,12 @@ impl GuiApp {
         let y = rect.top() + 14.0;
         let close = Rect::from_min_size(pos2(rect.right() - 16.0 - size.x, y), size);
         let full = Rect::from_min_size(pos2(close.left() - 8.0 - size.x, y), size);
+        let viz = Rect::from_min_size(pos2(full.left() - 8.0 - size.x, y), size);
+        let label = if self.viz_on { "Hide bars" } else { "Show bars" };
+        if ui.put(viz, egui::Button::new(label)).on_hover_text("A visualizer of the sound, for the built-in player").clicked() {
+            self.viz_on = !self.viz_on;
+            viz_view::save_on(self.viz_on);
+        }
         let label = if self.now_fullscreen { "Exit fullscreen" } else { "Fullscreen" };
         if ui.put(full, egui::Button::new(label)).clicked() {
             self.set_now_fullscreen(!self.now_fullscreen);

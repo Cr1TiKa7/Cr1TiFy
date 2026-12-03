@@ -33,6 +33,7 @@ mod search_view;
 mod theme_import;
 mod stats_view;
 mod toast;
+mod viz_view;
 mod year_view;
 mod titlebar;
 mod update_view;
@@ -616,6 +617,9 @@ struct GuiApp {
     radar_day: u64,
     radar_checked: Instant,
     notify_releases: bool,
+    /// The bars of the visualizer on the Now Playing page, and whether it is switched on.
+    viz_levels: [f32; crate::webplayer::SPECTRUM_BINS],
+    viz_on: bool,
     /// Whether the listener for the media keys of the keyboard runs.
     media_keys_started: bool,
     /// The volume before the speaker icon muted the sound, to come back to.
@@ -795,6 +799,8 @@ impl GuiApp {
             radar_day: release_radar::today(),
             radar_checked: Instant::now(),
             notify_releases: release_radar::notify_enabled(),
+            viz_levels: [0.0; crate::webplayer::SPECTRUM_BINS],
+            viz_on: viz_view::load_on(),
             disco: artist_view::Disco::default(),
             list_filter_key: String::new(),
             confirm_logout: false,
@@ -3418,6 +3424,20 @@ mod tests {
         assert!(gui.show_lyrics && !gui.show_stats);
         gui.close_overlays();
         assert!(!gui.show_lyrics && !gui.show_stats);
+    }
+
+    #[tokio::test]
+    async fn the_now_page_draws_with_and_without_the_visualizer() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        gui.show_now = true;
+        for on in [true, false, true] {
+            gui.viz_on = on;
+            frame(&mut gui, &ctx);
+            frame(&mut gui, &ctx);
+        }
+        assert!(gui.viz_levels.iter().all(|l| *l == 0.0), "no sound, no bars");
     }
 
     #[tokio::test]
