@@ -28,7 +28,7 @@ pub const SITE_HOST: &str = "open.spotify.com";
 const MADE_PREFIX: &str = "37i9dQZ";
 /// The playlists of Spotify that are wanted, told by a word in their name: the mixtapes, the
 /// Release Radar and the year reviews. Radios, "This Is" lists, moods and the like are left out.
-const WANTED: [&str; 6] = ["mixtape", "release radar", "top songs", "jahresrückblick", "rückblick", "wrapped"];
+const WANTED: [&str; 5] = ["mixtape", "release radar", "jahresrückblick", "rückblick", "wrapped"];
 
 /// Whether a playlist of Spotify is one of the wanted kinds.
 pub fn wanted(name: &str) -> bool {
@@ -256,7 +256,7 @@ mod tests {
     fn api_and_page_lists_are_joined_once() {
         let e = |id: &str, name: &str| Entry { id: id.into(), name: name.into() };
         let api = vec![e("a", "Release Radar"), e("b", ""), e("r", "Metal Radio")];
-        let page = [e("b", "Mixtape 1"), e("c", ""), e("d", "Deine Top-Songs 2025")];
+        let page = [e("b", "Mixtape 1"), e("c", ""), e("d", "Dein Jahresrückblick")];
         let merged = merge(api, &page);
         assert_eq!(merged.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a", "b", "d"]);
         assert_eq!(merged[1].name, "Mixtape 1");
@@ -264,10 +264,10 @@ mod tests {
 
     #[test]
     fn only_mixtapes_the_release_radar_and_year_reviews_are_wanted() {
-        for name in ["Release Radar", "Mixtape 3", "Your Top Songs 2025", "Deine Top-Songs 2025", "Dein Jahresrückblick", "Wrapped 2025"] {
+        for name in ["Release Radar", "Mixtape 3", "Dein Jahresrückblick 2025", "Wrapped 2025"] {
             assert!(wanted(name), "{name}");
         }
-        for name in ["Metal Radio", "Song Radio", "This Is Muse", "Chill Mix", "Discover Weekly", "On Repeat", ""] {
+        for name in ["Metal Radio", "Song Radio", "This Is Muse", "Chill Mix", "Your Top Songs 2025", "Deine Top-Songs 2025", "Discover Weekly", "On Repeat", ""] {
             assert!(!wanted(name), "{name}");
         }
     }
