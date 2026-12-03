@@ -1,22 +1,52 @@
-//! Spotify's own playlists (Discover Weekly, Daily Mixes, Release Radar, "Your Top Songs").
-//! The official API does not give their songs to apps, so the window opens the web player in
-//! a web view of its own, lets the user log in there, and reads what the page itself
-//! uses (see [`crate::spotify_site`]). Off until the user switches it on in Settings.
+//! Spotify's own playlists (mixtapes, Release Radar, year reviews). The official API does not
+//! give their songs to apps, so the window opens the web player in a web view of its own, lets
+//! the user log in there, and reads what the page itself shows (see [`crate::spotify_site`]).
+//! The page is opened on one playlist after the other, the script in it reports the songs the
+//! page got, and the songs are written into playlists of the user with the normal client.
+//! Off until the user switches it on in Settings.
 
+use std::collections::VecDeque;
 use std::sync::mpsc as std_mpsc;
 
 use super::*;
 use crate::spotify_site::{self, Entry, SiteMsg};
 
+/// How long the page gets to show the songs of one playlist.
+const READ_TIMEOUT: Duration = Duration::from_secs(40);
+/// The size the hidden view has, so the page lays out as on a desktop and draws its library.
+const HIDDEN_SIZE: (f64, f64) = (1100.0, 750.0);
+
+/// One playlist of Spotify to read and write: a mirror that is kept up to date, or (with a
+/// name) a copy of the day.
+#[derive(Clone)]
+pub(super) struct Job {
+    pub(super) entry: Entry,
+    pub(super) copy_as: Option<String>,
+}
+
+pub(super) enum Stage {
+    /// The page was asked to open the playlist at this moment.
+    Opening(Instant),
+    /// The songs are being written into the playlist of the user.
+    Writing,
+}
+
+/// A run: the playlists that are read one after the other and what came of it so far.
+pub(super) struct Run {
+    pub(super) queue: VecDeque<Job>,
+    pub(super) current: Option<(Job, Stage)>,
+    pub(super) done: Vec<String>,
+    pub(super) failed: Vec<String>,
+    /// A copy of the day (made on request) and not the mirrors.
+    pub(super) copy: bool,
+    pub(super) step: String,
+}
+
 /// What the background tasks of this feature report.
 pub(super) enum Answer {
-    Lists(std::result::Result<spotify_site::Found, String>),
-    Saved(String),
-    /// Where a copy is at right now, so a slow one can be told from a stuck one.
-    Step(String),
-    /// A run of the copies is over: the lists that were updated, what went wrong and the new state.
-    Synced { done: Vec<String>, failed: Vec<String>, sync: spotify_site::Sync },
-    Failed(String),
+    /// The songs of a job were written: the id of a mirror that was made just now and how many
+    /// songs it holds, or what went wrong.
+    Written { job: Job, result: std::result::Result<(Option<String>, usize), String> },
 }
 
 pub(super) struct Site {
@@ -24,33 +54,23 @@ pub(super) struct Site {
     pub(super) view: Option<wry::WebView>,
     pub(super) msg_tx: std_mpsc::Sender<SiteMsg>,
     pub(super) msg_rx: std_mpsc::Receiver<SiteMsg>,
-    /// The token of the web player, only kept in memory.
-    pub(super) token: Option<String>,
-    /// Every token the page used, (host, token), the newest first.
-    pub(super) candidates: Vec<(String, String)>,
-    pub(super) scraped: Vec<Entry>,
-    /// How many playlists the account has and how many of them are by Spotify.
-    pub(super) seen: (usize, usize),
+    /// Whether the page says it is logged in.
+    pub(super) logged_in: bool,
+    /// The playlists of Spotify the library of the page showed.
+    pub(super) lists: Vec<Entry>,
     /// What the page said about itself last (address, state, errors).
     pub(super) info: String,
     /// Make the view again before it is shown (a view made at the start may not paint).
     pub(super) rebuild: bool,
     /// Whether the view was made again for the login window that is open now.
     pub(super) rebuilt: bool,
-    /// The copies kept up to date every hour: the switch, the state, whether a run is on, when
-    /// the token came and when it is tried next.
+    /// The copies kept up to date every hour: the switch, the state, the run that is on and
+    /// when the next one may start.
     pub(super) auto: bool,
     pub(super) sync: spotify_site::Sync,
-    pub(super) syncing: bool,
-    pub(super) token_at: Option<Instant>,
+    pub(super) run: Option<Run>,
     pub(super) next_try: Instant,
-    pub(super) reload_asked: Option<Instant>,
     pub(super) sync_note: Option<String>,
-    /// The step the copy that is being made is at.
-    pub(super) step: Option<String>,
-    pub(super) lists: Vec<Entry>,
-    pub(super) loading: bool,
-    pub(super) saving: Option<String>,
     pub(super) message: Option<String>,
     /// The window with the web player to log in, and the one with the playlists.
     pub(super) connect_open: bool,
@@ -116,24 +136,16 @@ impl Site {
             view: None,
             msg_tx,
             msg_rx,
-            token: None,
-            candidates: Vec::new(),
-            scraped: Vec::new(),
-            seen: (0, 0),
+            logged_in: false,
+            lists: Vec::new(),
             info: String::new(),
             rebuild: false,
             rebuilt: false,
             auto: if cfg!(test) { true } else { load_auto() },
             sync: if cfg!(test) { spotify_site::Sync::default() } else { spotify_site::Sync::load() },
-            syncing: false,
-            token_at: None,
+            run: None,
             next_try: Instant::now(),
-            reload_asked: None,
             sync_note: None,
-            step: None,
-            lists: Vec::new(),
-            loading: false,
-            saving: None,
             message: None,
             connect_open: false,
             page_open: false,
@@ -143,8 +155,14 @@ impl Site {
         }
     }
 
-    fn connected(&self) -> bool {
-        self.token.is_some()
+    pub(super) fn connected(&self) -> bool {
+        self.logged_in
+    }
+
+    /// The id of the list a copy is being made of right now.
+    pub(super) fn saving(&self) -> Option<&str> {
+        let run = self.run.as_ref().filter(|r| r.copy)?;
+        run.current.as_ref().map(|(j, _)| j.entry.id.as_str()).or_else(|| run.queue.front().map(|j| j.entry.id.as_str()))
     }
 }
 
@@ -158,7 +176,7 @@ fn build_view(frame: &eframe::Frame, tx: std_mpsc::Sender<SiteMsg>, ctx: egui::C
         .with_initialization_script(spotify_site::script())
         .with_ipc_handler(move |request| {
             // Only pages of Spotify itself may talk to the window, and only the web player
-            // may give it a token or a list.
+            // may give it a list, the login state or the songs of a playlist.
             let host = request.uri().host().unwrap_or_default().to_owned();
             let Some(msg) = spotify_site::parse(request.body()) else { return };
             let allowed = match msg {
@@ -171,7 +189,7 @@ fn build_view(frame: &eframe::Frame, tx: std_mpsc::Sender<SiteMsg>, ctx: egui::C
             }
         })
         .with_visible(false)
-        .with_bounds(wry::Rect { position: LogicalPosition::new(0, 0).into(), size: LogicalSize::new(1, 1).into() })
+        .with_bounds(wry::Rect { position: LogicalPosition::new(0, 0).into(), size: LogicalSize::new(HIDDEN_SIZE.0, HIDDEN_SIZE.1).into() })
         .build_as_child(frame)
         .map_err(|e| e.to_string())
 }
@@ -204,206 +222,184 @@ impl GuiApp {
     pub(super) fn pump_site(&mut self) {
         while let Ok(msg) = self.site.msg_rx.try_recv() {
             match msg {
-                SiteMsg::Token { token, host } => {
-                    let first = self.site.token.is_none();
-                    self.site.candidates.retain(|(_, t)| *t != token);
-                    self.site.candidates.insert(0, (host, token.clone()));
-                    self.site.candidates.truncate(6);
-                    self.site.token = Some(token);
-                    self.site.token_at = Some(Instant::now());
-                    // Only the first token closes the login: later ones come while the user looks
-                    // at the page again (to let its library show).
-                    if first && self.site.connect_open {
+                SiteMsg::Library(lists) => {
+                    if self.site.sync.learn(&lists) {
+                        self.site.sync.save();
+                    }
+                    // The library draws only the rows in view: what was seen stays.
+                    for e in lists {
+                        match self.site.lists.iter_mut().find(|k| k.id == e.id) {
+                            Some(known) if !e.name.trim().is_empty() => known.name = e.name,
+                            Some(_) => {}
+                            None => self.site.lists.push(e),
+                        }
+                    }
+                }
+                SiteMsg::Session(logged_in) => {
+                    let was = self.site.logged_in;
+                    self.site.logged_in = logged_in;
+                    // The login closes by itself once the page is logged in.
+                    if logged_in && !was && self.site.connect_open {
                         self.site.connect_open = false;
                         self.site.page_open = true;
                     }
-                    if first || (self.site.lists.is_empty() && !self.site.loading) {
-                        self.load_site_lists();
-                    }
                 }
-                SiteMsg::Library(lists) => self.site.scraped = lists,
                 SiteMsg::Info(text) => self.site.info = text,
+                SiteMsg::Songs { id, uris, total, error } => self.site_songs(&id, uris, total, &error),
             }
         }
         while let Ok(answer) = self.site.rx.try_recv() {
             match answer {
-                Answer::Lists(result) => {
-                    self.site.loading = false;
-                    match result {
-                        Ok(found) => {
-                            self.site.message = None;
-                            self.site.seen = (found.total, found.lists.len());
-                            self.site.lists = spotify_site::merge(found.lists, &self.site.scraped);
-                        }
-                        Err(e) => {
-                            // The page's own library may still know the lists, they stay.
-                            self.site.message = Some(if let Some(notes) = e.strip_prefix("no_account: ") {
-                                format!("None of the tokens of the web player works for your account yet ({notes}). Use \"Show the web player\" and log in there, then Reload.")
-                            } else if e.starts_with("rate limited") {
-                                format!("Spotify limits the requests for now ({e}). The lists below are from the web player's library; try Reload later.")
-                            } else {
-                                format!("The playlists could not be read: {e}")
-                            });
-                        }
-                    }
-                }
-                Answer::Step(text) => self.site.step = Some(text),
-                Answer::Saved(name) => {
-                    self.site.saving = None;
-                    self.site.step = None;
-                    self.app.apply(Msg::Notice(format!("Saved a copy: {name}")));
-                    self.run(vec![Action::LoadPlaylists]);
-                }
-                Answer::Synced { done, failed, sync } => {
-                    self.site.syncing = false;
-                    self.site.sync = sync;
-                    if failed.is_empty() {
-                        self.site.next_try = Instant::now();
-                        self.site.sync_note = Some(format!("Updated: {}", if done.is_empty() { "nothing to update".to_owned() } else { done.join(", ") }));
-                    } else {
-                        self.site.next_try = Instant::now() + Duration::from_secs(600);
-                        self.site.sync_note = Some(format!("Not all copies were updated ({}). Trying again in 10 minutes.", failed.join("; ")));
-                    }
-                    if !done.is_empty() {
-                        self.run(vec![Action::LoadPlaylists]);
-                    }
-                }
-                Answer::Failed(e) => {
-                    self.site.saving = None;
-                    self.site.step = None;
-                    self.site.message = Some(e);
-                }
+                Answer::Written { job, result } => self.site_written(job, result),
             }
         }
+        self.drive_run();
         self.sync_when_due();
-        // The page shows the library a moment after it loads: lists it found join the others.
-        if !self.site.scraped.is_empty() {
-            let merged = spotify_site::merge(std::mem::take(&mut self.site.lists), &self.site.scraped);
-            self.site.lists = merged;
-        }
     }
 
-    fn load_site_lists(&mut self) {
-        if self.site.token.is_none() {
+    /// The page showed the songs of the playlist the run asked for: write them.
+    fn site_songs(&mut self, id: &str, uris: Vec<String>, total: u64, error: &str) {
+        let Some(run) = self.site.run.as_mut() else { return };
+        let Some((job, Stage::Opening(_))) = &run.current else { return };
+        if job.entry.id != id {
             return;
         }
-        self.site.loading = true;
+        let job = job.clone();
+        if uris.is_empty() {
+            let why = if error.is_empty() { "the page showed no songs (is the web player logged in?)" } else { error };
+            run.failed.push(format!("{}: {why}", job.entry.name));
+            run.current = None;
+            return;
+        }
+        let partial = if total as usize > uris.len() { format!(" (only {} of {total} songs)", uris.len()) } else { String::new() };
+        run.step = format!("Writing {} songs into your library{partial}...", uris.len());
+        run.current = Some((job.clone(), Stage::Writing));
         let tx = self.site.tx.clone();
-        let candidates = self.site.candidates.clone();
+        let own = self.client.clone();
+        let copy = self.site.sync.copies.get(&job.entry.id).cloned();
         tokio::spawn(async move {
-            // The page sends more than one token, only one of them has an account behind it.
-            let result = match spotify_site::working_client(&candidates).await {
-                Ok(client) => spotify_site::made_for_you(&client).await.map_err(|e| e.to_string()),
-                Err(notes) => Err(format!("no_account: {notes}")),
+            let count = uris.len();
+            let result = match &job.copy_as {
+                Some(name) => spotify_site::save_copy(&own, name, &uris).await.map(|_| (None, count)),
+                None => spotify_site::mirror(&own, &job.entry.name, &uris, copy.as_deref()).await.map(|m| (m.created.then_some(m.id), count)),
             };
-            let _ = tx.send(Answer::Lists(result));
+            let _ = tx.send(Answer::Written { job, result: result.map_err(|e| e.to_string()) });
         });
     }
 
-    /// Brings the copies up to date once an hour. The token of the page lasts about an hour,
-    /// so when it is old the page is loaded again to get a fresh one.
-    fn sync_when_due(&mut self) {
-        if !self.site.on || !self.site.auto || self.site.syncing || cfg!(test) || Instant::now() < self.site.next_try {
-            return;
-        }
-        let Some(at) = self.site.token_at else { return };
-        if !self.site.sync.due(now_secs()) {
-            return;
-        }
-        if at.elapsed() < Duration::from_secs(45 * 60) {
-            self.start_sync();
-        } else if self.site.reload_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
-            self.site.reload_asked = Some(Instant::now());
-            if let Some(view) = &self.site.view {
-                let _ = view.load_url(spotify_site::SITE_URL);
+    fn site_written(&mut self, job: Job, result: std::result::Result<(Option<String>, usize), String>) {
+        let Some(run) = self.site.run.as_mut() else { return };
+        match result {
+            Ok((created, _)) => {
+                run.done.push(job.copy_as.clone().unwrap_or_else(|| job.entry.name.clone()));
+                if let Some(id) = created {
+                    self.site.sync.copies.insert(job.entry.id.clone(), id);
+                    self.site.sync.save();
+                }
             }
+            Err(e) => run.failed.push(format!("{}: {e}", job.entry.name)),
         }
+        run.current = None;
+    }
+
+    /// Moves a run on: opens the next playlist in the page, gives up on one the page does not
+    /// show, and ends the run when nothing is left.
+    fn drive_run(&mut self) {
+        let connect_open = self.site.connect_open;
+        let site = &mut self.site;
+        let Some(run) = site.run.as_mut() else { return };
+        match &run.current {
+            Some((job, Stage::Opening(since))) if since.elapsed() > READ_TIMEOUT => {
+                // The page does not show it: the rest would not either (not logged in, or a
+                // page that changed), so the run ends here.
+                run.failed.push(format!("{}: the web player did not show the songs in time", job.entry.name));
+                run.failed.extend(run.queue.drain(..).map(|j| format!("{}: skipped", j.entry.name)));
+                run.current = None;
+            }
+            Some(_) => return,
+            None => {}
+        }
+        if let Some(job) = run.queue.front() {
+            // The login window shows the same page: it is left alone while it is open.
+            if connect_open {
+                return;
+            }
+            let job = job.clone();
+            run.queue.pop_front();
+            run.step = format!("Opening {} in the web player...", job.entry.name);
+            if let Some(view) = &site.view {
+                let _ = view.load_url(&format!("{}/playlist/{}", spotify_site::SITE_URL, job.entry.id));
+            }
+            run.current = Some((job, Stage::Opening(Instant::now())));
+            return;
+        }
+        // Nothing is left: the run is over.
+        let Some(run) = site.run.take() else { return };
+        if let Some(view) = &site.view {
+            let _ = view.load_url(spotify_site::SITE_URL);
+        }
+        if run.copy {
+            match (run.done.first(), run.failed.first()) {
+                (Some(name), _) => {
+                    self.app.apply(Msg::Notice(format!("Saved a copy: {name}")));
+                    self.run(vec![Action::LoadPlaylists]);
+                }
+                (None, Some(why)) => self.site.message = Some(format!("The copy failed: {why}")),
+                (None, None) => {}
+            }
+            return;
+        }
+        if run.failed.is_empty() {
+            self.site.sync.last = now_secs();
+            self.site.sync.save();
+            self.site.next_try = Instant::now();
+            self.site.sync_note = Some(format!("Updated: {}", if run.done.is_empty() { "nothing to update".to_owned() } else { run.done.join(", ") }));
+        } else {
+            self.site.next_try = Instant::now() + Duration::from_secs(600);
+            self.site.sync_note = Some(format!("Not all copies were updated ({}). Trying again in 10 minutes.", run.failed.join("; ")));
+        }
+        if !run.done.is_empty() {
+            self.run(vec![Action::LoadPlaylists]);
+        }
+    }
+
+    /// Starts the run of the hourly copies when they are due and the page is logged in.
+    fn sync_when_due(&mut self) {
+        let site = &self.site;
+        if !site.on || !site.auto || site.run.is_some() || cfg!(test) || site.connect_open || !site.logged_in || site.view.is_none() {
+            return;
+        }
+        if Instant::now() < site.next_try || site.sync.known.is_empty() || !site.sync.due(now_secs()) {
+            return;
+        }
+        self.start_sync();
+    }
+
+    fn start_run(&mut self, jobs: Vec<Job>, copy: bool) {
+        if self.site.run.is_some() || jobs.is_empty() {
+            return;
+        }
+        self.site.message = None;
+        if !copy {
+            self.site.sync_note = Some("Updating the copies...".into());
+        }
+        self.site.run = Some(Run { queue: jobs.into(), current: None, done: Vec::new(), failed: Vec::new(), copy, step: "Starting...".into() });
+        self.drive_run();
     }
 
     /// Makes or updates one playlist of the user for each wanted list of Spotify.
     pub(super) fn start_sync(&mut self) {
-        if self.site.token.is_none() || self.site.syncing {
-            return;
-        }
-        let candidates = self.site.candidates.clone();
-        self.site.syncing = true;
-        self.site.sync_note = Some("Updating the copies...".into());
-        let tx = self.site.tx.clone();
-        let own = self.client.clone();
-        let scraped = self.site.scraped.clone();
-        let mut sync = self.site.sync.clone();
-        tokio::spawn(async move {
-            let site = match spotify_site::working_client(&candidates).await {
-                Ok(client) => client,
-                Err(notes) => {
-                    let _ = tx.send(Answer::Synced { done: Vec::new(), failed: vec![format!("no token with an account ({notes})")], sync });
-                    return;
-                }
-            };
-            let lists = spotify_site::made_for_you(&site).await;
-            let lists = match lists {
-                Ok(found) => spotify_site::merge(found.lists, &scraped),
-                Err(e) => {
-                    let _ = tx.send(Answer::Synced { done: Vec::new(), failed: vec![e.to_string()], sync });
-                    return;
-                }
-            };
-            let (mut done, mut failed) = (Vec::new(), Vec::new());
-            for entry in lists.iter().filter(|e| spotify_site::wanted(&e.name)) {
-                match spotify_site::mirror(&site, &own, entry, &mut sync).await {
-                    Ok(_) => done.push(entry.name.clone()),
-                    Err(e) => failed.push(format!("{}: {e}", entry.name)),
-                }
-            }
-            if failed.is_empty() {
-                sync.last = now_secs();
-            }
-            sync.save();
-            let _ = tx.send(Answer::Synced { done, failed, sync });
-        });
+        let jobs = self.site.sync.known.iter().filter(|e| spotify_site::wanted(&e.name)).map(|e| Job { entry: e.clone(), copy_as: None }).collect();
+        self.start_run(jobs, false);
     }
 
-    fn save_site_copy(&mut self, entry: Entry) {
-        if self.site.token.is_none() || self.site.saving.is_some() {
-            return;
-        }
-        let candidates = self.site.candidates.clone();
-        self.site.saving = Some(entry.id.clone());
-        self.site.message = None;
-        self.site.step = Some("Starting...".into());
-        let tx = self.site.tx.clone();
-        let client = self.client.clone();
+    /// Makes a playlist of the day of one list of Spotify.
+    pub(super) fn save_site_copy(&mut self, entry: Entry) {
         let name = spotify_site::copy_name(&entry.name, release_radar::today());
-        tokio::spawn(async move {
-            let step = |text: &str| {
-                let _ = tx.send(Answer::Step(text.to_owned()));
-            };
-            let answer = async {
-                step("Looking for a token with an account...");
-                let site = spotify_site::working_client(&candidates).await.map_err(|notes| crate::error::Error::Auth(format!("no token with an account ({notes})")))?;
-                step("Reading the songs from Spotify...");
-                let songs = spotify_site::songs(&site, &entry.id).await?;
-                if songs.is_empty() {
-                    return Err(crate::error::Error::Auth("Spotify gave no songs for this playlist".into()));
-                }
-                let uris: Vec<String> = songs.into_iter().map(|t| t.uri).collect();
-                step(&format!("Making the playlist {name}..."));
-                let list = client.create_playlist(&name, false, Some("A copy of a playlist made by Spotify, saved by Cr1TiFy")).await?;
-                if let Some(id) = list.id.as_deref() {
-                    step(&format!("Adding {} songs...", uris.len()));
-                    client.playlist_add(id, &uris).await?;
-                }
-                Ok::<_, crate::error::Error>(name.clone())
-            }
-            .await;
-            let _ = tx.send(match answer {
-                Ok(name) => Answer::Saved(name),
-                Err(e) => Answer::Failed(format!("The copy failed: {e}")),
-            });
-        });
+        self.start_run(vec![Job { entry, copy_as: Some(name) }], true);
     }
 
-    /// The command: opens the list, or the login first when there is no token yet.
+    /// The command: opens the list, or the login first when the page is not logged in.
     pub(super) fn open_site_page(&mut self) {
         if !self.site.on {
             self.app.apply(Msg::Notice("Switch on \"Spotify's own playlists\" in Settings first".into()));
@@ -421,14 +417,14 @@ impl GuiApp {
         ui.label(rich("Spotify's own playlists", 15.0, ui.visuals().strong_text_color()));
         ui.add_space(2.0);
         let mut on = self.site.on;
-        let hint = "Experimental. Opens the web player of Spotify in a window of its own, where you log in, to read Discover Weekly, Daily Mixes, Release Radar and the year playlist. Not allowed by Spotify's terms, so it is off until you switch it on. The login stays in the folder spotify-site-profile of the config directory, the token is only kept in memory.";
+        let hint = "Experimental. Opens the web player of Spotify in a window of its own, where you log in, to read your mixtapes, Release Radar and year reviews. Not allowed by Spotify's terms, so it is off until you switch it on. The login stays in the folder spotify-site-profile of the config directory; the token of the web player is never read.";
         if ui.checkbox(&mut on, "Read the playlists Spotify makes for me (experimental)").on_hover_text(hint).changed() {
             self.site.on = on;
             save_on(on);
             if !on {
                 self.site.view = None;
-                self.site.token = None;
-            self.site.candidates.clear();
+                self.site.logged_in = false;
+                self.site.run = None;
                 self.site.lists.clear();
                 self.site.connect_open = false;
                 self.site.page_open = false;
@@ -515,6 +511,8 @@ impl GuiApp {
         }
         if !self.site.connect_open && self.site.shown {
             if let Some(view) = &self.site.view {
+                // Hidden, but as big as a desktop window so the page keeps its library.
+                let _ = view.set_bounds(wry::Rect { position: LogicalPosition::new(0, 0).into(), size: LogicalSize::new(HIDDEN_SIZE.0, HIDDEN_SIZE.1).into() });
                 let _ = view.set_visible(false);
             }
             self.site.shown = false;
@@ -541,20 +539,22 @@ impl GuiApp {
                     if ui.button("Connect to Spotify").clicked() {
                         self.site.connect_open = true;
                     }
-                } else if self.site.loading {
-                    ui.label("Reading the playlists...");
-                } else if self.site.lists.is_empty() {
-                    ui.label("No playlists by Spotify yet.");
                 }
-                let (wanted, others): (Vec<&Entry>, Vec<&Entry>) = self.site.lists.iter().partition(|e| spotify_site::wanted(&e.name));
-                let busy = self.site.saving.is_some();
-                let saving = self.site.saving.clone();
+                // The wanted lists are the ones remembered, so they show before the page has
+                // drawn its library again.
+                let wanted = self.site.sync.known.clone();
+                let others: Vec<&Entry> = self.site.lists.iter().filter(|e| !spotify_site::wanted(&e.name)).collect();
+                if wanted.is_empty() && self.site.connected() {
+                    ui.label("No mixtape, Release Radar or year review seen yet. Give the page a moment to show its library.");
+                }
+                let busy = self.site.run.is_some();
+                let saving = self.site.saving().map(str::to_owned);
                 let mut row = |ui: &mut egui::Ui, entry: &Entry| {
                     ui.horizontal(|ui| {
                         ui.label(if entry.name.trim().is_empty() { "(no name)" } else { entry.name.as_str() });
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let label = if saving.as_deref() == Some(entry.id.as_str()) { "Saving..." } else { "Save a copy" };
-                            if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Makes a private playlist of your own with these songs").clicked() {
+                            if ui.add_enabled(!busy && self.site.logged_in, egui::Button::new(label)).on_hover_text("Makes a private playlist of your own with these songs").clicked() {
                                 copy = Some(entry.clone());
                             }
                         });
@@ -565,9 +565,6 @@ impl GuiApp {
                     for entry in &wanted {
                         row(ui, entry);
                     }
-                    if wanted.is_empty() && self.site.connected() && !self.site.loading {
-                        ui.label("No mixtape, Release Radar or year review found.");
-                    }
                     if !others.is_empty() {
                         ui.add_space(6.0);
                         egui::CollapsingHeader::new(format!("Other playlists by Spotify ({})", others.len())).show(ui, |ui| {
@@ -577,14 +574,9 @@ impl GuiApp {
                         });
                     }
                 });
-                if self.site.connected() && !self.site.loading {
+                if let Some(run) = &self.site.run {
                     ui.add_space(4.0);
-                    let (total, by_spotify) = self.site.seen;
-                    ui.label(rich(format!("Your library has {total} playlists, {by_spotify} of them by Spotify, {} more seen on the page.", self.site.scraped.len()), 11.5, Color32::GRAY));
-                }
-                if let Some(step) = &self.site.step {
-                    ui.add_space(4.0);
-                    ui.label(rich(step.as_str(), 12.0, Color32::GRAY));
+                    ui.label(rich(run.step.as_str(), 12.0, Color32::GRAY));
                 }
                 if let Some(message) = &self.site.message {
                     ui.add_space(6.0);
@@ -600,13 +592,13 @@ impl GuiApp {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if self.site.connected() && ui.add_enabled(!self.site.syncing, egui::Button::new("Update the copies now")).clicked() {
+                    if self.site.connected() && ui.add_enabled(!busy && !self.site.sync.known.is_empty(), egui::Button::new("Update the copies now")).clicked() {
                         sync_now = true;
                     }
-                    if self.site.connected() && ui.button("Reload").clicked() {
+                    if ui.button("Reload the page").on_hover_text("Loads the web player again so its library shows").clicked() {
                         reload = true;
                     }
-                    if self.site.connected() && ui.button("Show the web player").on_hover_text("Opens the page again so its library shows, then Reload").clicked() {
+                    if self.site.connected() && ui.button("Show the web player").clicked() {
                         self.site.connect_open = true;
                     }
                     if ui.button("Log out of the web player").clicked() {
@@ -617,8 +609,8 @@ impl GuiApp {
         if let Some(entry) = copy {
             self.save_site_copy(entry);
         }
-        if reload {
-            self.load_site_lists();
+        if reload && let Some(view) = &self.site.view {
+            let _ = view.load_url(spotify_site::SITE_URL);
         }
         if sync_now {
             self.start_sync();
@@ -628,10 +620,9 @@ impl GuiApp {
                 let _ = view.clear_all_browsing_data();
                 let _ = view.load_url(spotify_site::SITE_URL);
             }
-            self.site.token = None;
-            self.site.candidates.clear();
+            self.site.logged_in = false;
+            self.site.run = None;
             self.site.lists.clear();
-            self.site.scraped.clear();
             self.site.page_open = false;
         }
         if !open {

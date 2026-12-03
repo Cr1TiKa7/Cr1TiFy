@@ -3857,7 +3857,7 @@ mod tests {
 
     #[tokio::test]
     async fn spotifys_own_playlists_stay_off_until_switched_on_and_draw_when_on() {
-        use crate::spotify_site::Entry;
+        use crate::spotify_site::{Entry, SiteMsg};
         let ctx = egui::Context::default();
         let mut gui = gui();
         fill(&mut gui);
@@ -3872,27 +3872,47 @@ mod tests {
         assert!(gui.site.connect_open);
         frame(&mut gui, &ctx);
 
-        // Connected: the list shows, the page's own names fill the gaps and a copy can start.
-        gui.site.connect_open = false;
-        gui.site.token = Some("t".repeat(50));
-        gui.site.scraped = vec![Entry { id: "37i9dQZ2".into(), name: "Mixtape 2".into() }];
-        gui.site.tx.send(site_view::Answer::Lists(Ok(crate::spotify_site::Found { lists: vec![Entry { id: "37i9dQZ1".into(), name: "Release Radar".into() }, Entry { id: "37i9dQZ2".into(), name: String::new() }, Entry { id: "37i9dQZ3".into(), name: "Metal Radio".into() }], total: 12 }))).unwrap();
-        gui.run_command(palette_view::Cmd::SpotifyLists);
-        assert!(gui.site.page_open);
+        // The page reports its library and that it is logged in: the login closes by itself,
+        // the wanted lists are remembered and the others are folded away.
+        let e = |id: &str, name: &str| Entry { id: id.into(), name: name.into() };
+        gui.site.msg_tx.send(SiteMsg::Library(vec![e("37i9dQZ1", "Release Radar"), e("37i9dQZ2", "Dein Mixtape 2"), e("37i9dQZ3", "Metal Radio")])).unwrap();
+        gui.site.msg_tx.send(SiteMsg::Session(true)).unwrap();
         frame(&mut gui, &ctx);
-        assert_eq!(gui.site.lists.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Release Radar", "Mixtape 2", "Metal Radio"]);
-        assert_eq!(gui.site.seen, (12, 3));
-        // A finished run of the copies is taken in and told.
-        let mut sync = crate::spotify_site::Sync::default();
-        sync.copies.insert("37i9dQZ1".into(), "mine".into());
-        gui.site.syncing = true;
-        gui.site.tx.send(site_view::Answer::Synced { done: vec!["Release Radar".into()], failed: Vec::new(), sync }).unwrap();
+        assert!(!gui.site.connect_open && gui.site.page_open && gui.site.connected());
+        assert_eq!(gui.site.sync.known.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Release Radar", "Dein Mixtape 2"]);
+        assert_eq!(gui.site.lists.len(), 3);
         frame(&mut gui, &ctx);
-        assert!(!gui.site.syncing && gui.site.sync.copies.len() == 1);
-        assert!(gui.site.sync_note.as_deref().is_some_and(|n| n.contains("Release Radar")));
-        gui.site.tx.send(site_view::Answer::Failed("no".into())).unwrap();
+
+        // A copy opens its playlist in the page; the songs the page reports are written.
+        gui.save_site_copy(e("37i9dQZ2", "Dein Mixtape 2"));
         frame(&mut gui, &ctx);
-        assert_eq!(gui.site.message.as_deref(), Some("no"));
+        let run = gui.site.run.as_ref().expect("a run");
+        assert!(matches!(&run.current, Some((job, site_view::Stage::Opening(_))) if job.entry.id == "37i9dQZ2"));
+        assert_eq!(gui.site.saving(), Some("37i9dQZ2"));
+        // Songs of another playlist are ignored; none at all ends the run with the reason.
+        gui.site.msg_tx.send(SiteMsg::Songs { id: "other".into(), uris: vec!["spotify:track:a".into()], total: 1, error: String::new() }).unwrap();
+        frame(&mut gui, &ctx);
+        assert!(matches!(&gui.site.run.as_ref().unwrap().current, Some((_, site_view::Stage::Opening(_)))));
+        gui.site.msg_tx.send(SiteMsg::Songs { id: "37i9dQZ2".into(), uris: Vec::new(), total: 0, error: "HTTP 401".into() }).unwrap();
+        frame(&mut gui, &ctx);
+        assert!(gui.site.run.is_none());
+        assert!(gui.site.message.as_deref().is_some_and(|m| m.contains("HTTP 401") && m.contains("Mixtape 2")));
+
+        // A run of the mirrors: a mirror that was written is remembered and told.
+        gui.site.sync_note = None;
+        gui.start_sync();
+        frame(&mut gui, &ctx);
+        let job = gui.site.run.as_ref().and_then(|r| r.current.as_ref().map(|(j, _)| j.clone())).expect("the first job");
+        assert_eq!(job.entry.name, "Release Radar");
+        gui.site.tx.send(site_view::Answer::Written { job, result: Ok((Some("mine".into()), 2)) }).unwrap();
+        frame(&mut gui, &ctx);
+        let job = gui.site.run.as_ref().and_then(|r| r.current.as_ref().map(|(j, _)| j.clone())).expect("the second job");
+        assert_eq!(job.entry.name, "Dein Mixtape 2");
+        gui.site.tx.send(site_view::Answer::Written { job, result: Err("boom".into()) }).unwrap();
+        frame(&mut gui, &ctx);
+        assert!(gui.site.run.is_none());
+        assert_eq!(gui.site.sync.copies.get("37i9dQZ1").map(String::as_str), Some("mine"));
+        assert!(gui.site.sync_note.as_deref().is_some_and(|n| n.contains("Mixtape 2") && n.contains("boom")));
         gui.show_settings = true;
         frame(&mut gui, &ctx);
     }

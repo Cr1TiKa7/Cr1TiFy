@@ -1,25 +1,24 @@
-//! Spotify's own playlists (Discover Weekly, Daily Mixes, Release Radar, "Your Top Songs"):
-//! since late 2024 the official Web API does not hand their songs to apps. The web player of
-//! Spotify still gets them, so the window can open `open.spotify.com` in a web view of its
-//! own, where the user logs in as in any browser. The real web player runs unchanged; a small
-//! script only reads the token the page itself uses for its requests (like a browser
-//! extension would) and the playlists the library of the page shows. With that token the
-//! songs are read with the normal Web API calls and can be copied into a playlist of the user.
+//! Spotify's own playlists (mixtapes, Release Radar, year reviews): since late 2024 the
+//! official Web API does not hand their songs to apps. The web player of Spotify still shows
+//! them, so the window can open `open.spotify.com` in a web view of its own, where the user
+//! logs in as in any browser. The real web player runs unchanged. A small script reads, like a
+//! browser extension would, what the page shows: the playlists of the library, and the songs of
+//! a playlist from the answer the page itself got when it opened that playlist (more songs are
+//! asked for with the same request the page made, from inside the page). Nothing leaves the
+//! page except the list of song addresses; the songs are then copied into a playlist of the
+//! user with the normal API client, and no token of the web player is ever read.
 //!
 //! This is not an official use: Spotify's terms do not allow it, so it is off until the user
-//! switches it on. The token is only kept in memory, nothing is decrypted, and the audio still
-//! comes from the player of the window.
+//! switches it on. Nothing is decrypted, and the audio still comes from the player of the window.
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::auth::{Session, Token};
 use crate::client::Client;
 use crate::error::{Error, Result};
-use crate::models::{Playlist, Track};
 
 /// The page that holds the library and the web player.
 pub const SITE_URL: &str = "https://open.spotify.com";
@@ -39,16 +38,13 @@ pub fn wanted(name: &str) -> bool {
     WANTED.iter().any(|w| name.contains(w))
 }
 
-/// How many pages of 50 the list of playlists reads, at most.
-const MAX_PAGES: u32 = 8;
-/// How many songs a copy takes, at most.
-const MAX_SONGS: u32 = 300;
+/// The most songs of one playlist that are taken from the page.
+const MAX_SONGS: usize = 1000;
 /// How often a request is tried again after a rate limit, and the longest wait that is worth it.
 const RETRIES: u32 = 3;
 const MAX_WAIT: Duration = Duration::from_secs(60);
 
-/// Runs a request and tries it again after a short rate limit (the page of the web player
-/// uses the same token and can use up the budget for a moment).
+/// Runs a request and tries it again after a short rate limit.
 async fn patiently<T, F, Fut>(mut request: F) -> Result<T>
 where
     F: FnMut() -> Fut,
@@ -67,42 +63,108 @@ where
     }
 }
 
-/// Runs on every page of the view before the page's own scripts. It reports each bearer token
-/// the page sends to Spotify, and every 4 seconds the playlists of Spotify the page shows.
+/// Runs on every page of the view before the page's own scripts. It reports the playlists of
+/// Spotify the library of the page shows, whether the page is logged in, a line about the page,
+/// and, when the page opens a playlist, the songs of that playlist (see the module text).
 pub const SCRIPT: &str = r#"(() => {
   if (window.__cr1tify) return;
   window.__cr1tify = true;
   const post = o => { try { window.ipc.postMessage(JSON.stringify(o)); } catch (e) {} };
-  const ours = u => /spotify\.com|spotify\.net|spclient|scdn\.co/i.test(String(u || ''));
-  let last = '';
-  const grab = (url, v) => {
-    if (typeof v === 'string' && /^Bearer /i.test(v) && v.length > 40 && v !== last && ours(url)) {
-      last = v;
-      let host = '';
-      try { host = new URL(String(url), location.href).host; } catch (e) {}
-      post({ type: 'token', token: v.slice(7), host });
-    }
-  };
-  const header = (url, h) => {
-    if (!h) return;
-    if (typeof Headers !== 'undefined' && h instanceof Headers) { grab(url, h.get('authorization')); return; }
-    if (Array.isArray(h)) { h.forEach(p => { if (String(p[0]).toLowerCase() === 'authorization') grab(url, p[1]); }); return; }
-    for (const k in h) { if (k.toLowerCase() === 'authorization') grab(url, h[k]); }
-  };
   const realFetch = window.fetch;
-  window.fetch = function (input, init) {
-    try {
-      const url = typeof input === 'string' ? input : (input && input.url);
-      header(url, (init && init.headers) || (input && input.headers));
-    } catch (e) {}
-    return realFetch.apply(this, arguments);
+  const pageId = () => { const m = /\/playlist\/([A-Za-z0-9]+)/.exec(location.pathname); return m ? m[1] : ''; };
+  const walk = (v, f) => {
+    if (Array.isArray(v)) { v.forEach(x => walk(x, f)); return; }
+    if (v && typeof v === 'object') { for (const k in v) { f(k, v[k]); walk(v[k], f); } }
   };
-  const realOpen = XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.open = function (m, url) { this.__cr1url = url; return realOpen.apply(this, arguments); };
-  const realSet = XMLHttpRequest.prototype.setRequestHeader;
-  XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
-    try { if (String(k).toLowerCase() === 'authorization') grab(this.__cr1url, v); } catch (e) {}
-    return realSet.apply(this, arguments);
+  // The song addresses of an answer, in order, and how many songs it says the playlist has.
+  const read = json => {
+    const uris = []; let total = 0;
+    walk(json, (k, v) => {
+      if (k === 'uri' && typeof v === 'string' && v.startsWith('spotify:track:') && !uris.includes(v)) uris.push(v);
+      if (k === 'totalCount' && typeof v === 'number' && v > total) total = v;
+    });
+    return { uris, total };
+  };
+  const headerObject = h => {
+    const o = {};
+    if (!h) return o;
+    if (typeof Headers !== 'undefined' && h instanceof Headers) h.forEach((v, k) => { o[k] = v; });
+    else if (Array.isArray(h)) h.forEach(p => { o[p[0]] = p[1]; });
+    else Object.assign(o, h);
+    return o;
+  };
+  // The request the page made for the playlist it shows, if this is one: what is needed to ask
+  // again for the next songs.
+  const describe = (input, init) => {
+    const isReq = typeof Request !== 'undefined' && input instanceof Request;
+    const url = isReq ? input.url : String(input);
+    if (!/pathfinder/.test(url)) return null;
+    const method = String((init && init.method) || (isReq && input.method) || 'GET').toUpperCase();
+    const headers = headerObject((init && init.headers) || (isReq && input.headers));
+    const body = (init && init.body !== undefined) ? Promise.resolve(init.body)
+      : (isReq && method !== 'GET' ? input.clone().text() : Promise.resolve(null));
+    return body.then(b => {
+      let parsed = null, variables = null;
+      try {
+        if (method === 'GET') variables = JSON.parse(new URL(url, location.href).searchParams.get('variables'));
+        else if (typeof b === 'string') { parsed = JSON.parse(b); variables = parsed.variables; }
+      } catch (e) {}
+      const id = pageId();
+      if (!id || !variables || variables.uri !== 'spotify:playlist:' + id) return null;
+      return { id, url, method, headers, parsed, variables };
+    });
+  };
+  const issue = async (t, over) => {
+    const vars = Object.assign({}, t.variables);
+    ['offset', 'limit'].forEach(k => { if (k in vars && over[k] !== undefined) vars[k] = over[k]; });
+    let url = t.url;
+    const o = { method: t.method, headers: t.headers };
+    if (t.method === 'GET') { const u = new URL(url, location.href); u.searchParams.set('variables', JSON.stringify(vars)); url = u.toString(); }
+    else o.body = JSON.stringify(Object.assign({}, t.parsed, { variables: vars }));
+    const r = await realFetch.call(window, url, o);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  };
+  const done = {}, started = {};
+  let lastError = '';
+  const answered = async (t, json) => {
+    if (done[t.id]) return;
+    done[t.id] = true;
+    const first = read(json);
+    const uris = first.uris.slice();
+    let total = first.total, error = '';
+    try {
+      let offset = uris.length;
+      for (let n = 0; n < 12 && offset < total && 'offset' in t.variables; n++) {
+        const next = read(await issue(t, { offset, limit: 100 }));
+        const before = uris.length;
+        next.uris.forEach(u => { if (!uris.includes(u)) uris.push(u); });
+        if (uris.length === before) break;
+        offset += next.uris.length;
+        total = Math.max(total, next.total);
+      }
+    } catch (e) { error = String((e && e.message) || e); }
+    post({ type: 'songs', id: t.id, uris, total, error });
+  };
+  window.fetch = function (input, init) {
+    let watched = null;
+    try { watched = describe(input, init); } catch (e) {}
+    const out = realFetch.apply(this, arguments);
+    if (watched) {
+      // Copied at once, before the page reads the answer itself.
+      const copy = out.then(r => ({ ok: r.ok, status: r.status, copy: r.ok ? r.clone() : null }), () => null);
+      Promise.all([watched, copy]).then(([t, c]) => {
+        if (!t) return;
+        if (!started[t.id]) {
+          started[t.id] = true;
+          setTimeout(() => { if (!done[t.id]) { done[t.id] = true; post({ type: 'songs', id: t.id, uris: [], total: 0, error: lastError || 'no answer' }); } }, 25000);
+        }
+        if (!c) { lastError = 'the request failed'; return; }
+        if (!c.ok) { lastError = 'HTTP ' + c.status; return; }
+        c.copy.json().then(j => answered(t, j)).catch(e => { lastError = String((e && e.message) || e); });
+      }).catch(() => {});
+    }
+    return out;
   };
   // What the page looks like, so that a blank window can be told from a slow or a broken one.
   const errors = [];
@@ -122,8 +184,12 @@ pub const SCRIPT: &str = r#"(() => {
       if (!seen[m[1]]) seen[m[1]] = name;
     });
     const lists = Object.keys(seen).map(id => ({ id, name: seen[id] }));
+    // Only said when the page leaves no doubt (while it loads it shows neither).
+    if (document.querySelector('[data-testid="user-widget-link"]')) post({ type: 'session', in: true });
+    else if (document.querySelector('[data-testid="login-button"]')) post({ type: 'session', in: false });
+    else if (lists.length) post({ type: 'session', in: true });
     if (lists.length) post({ type: 'library', lists });
-  }, 4000);
+  }, 3000);
 })();"#;
 
 /// The script with the id prefix put in.
@@ -134,15 +200,17 @@ pub fn script() -> String {
 /// What the script reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SiteMsg {
-    /// A bearer token the page sent, and the host it sent it to.
-    Token { token: String, host: String },
     Library(Vec<Entry>),
+    /// Whether the page is logged in.
+    Session(bool),
     /// A line about the page: its address, state and the last error it had.
     Info(String),
+    /// The songs of the playlist the page opened (`error` says why there are none or too few).
+    Songs { id: String, uris: Vec<String>, total: u64, error: String },
 }
 
 /// A playlist of Spotify's own.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
     #[serde(default)]
@@ -154,141 +222,61 @@ struct Raw {
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
-    token: Option<String>,
-    #[serde(default)]
-    host: Option<String>,
-    #[serde(default)]
     lists: Vec<Entry>,
     #[serde(default)]
     text: Option<String>,
+    #[serde(default, rename = "in")]
+    logged_in: bool,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    uris: Vec<String>,
+    #[serde(default)]
+    total: u64,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() < 40 && id.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// Reads one message of the script. Anything else is ignored.
 pub fn parse(body: &str) -> Option<SiteMsg> {
     let raw: Raw = serde_json::from_str(body).ok()?;
     match raw.kind.as_str() {
-        "token" => raw
-            .token
-            .filter(|t| t.len() > 20 && !t.contains(char::is_whitespace))
-            .map(|token| SiteMsg::Token { token, host: raw.host.unwrap_or_default().chars().take(60).collect() }),
         "library" => {
-            let lists: Vec<Entry> = raw
-                .lists
-                .into_iter()
-                .filter(|e| e.id.starts_with(MADE_PREFIX) && e.id.chars().all(|c| c.is_ascii_alphanumeric()))
-                .collect();
+            let lists: Vec<Entry> = raw.lists.into_iter().filter(|e| e.id.starts_with(MADE_PREFIX) && plain_id(&e.id)).collect();
             (!lists.is_empty()).then_some(SiteMsg::Library(lists))
         }
+        "session" => Some(SiteMsg::Session(raw.logged_in)),
         "info" => raw.text.map(|t| SiteMsg::Info(t.chars().take(300).collect())),
+        "songs" => {
+            let id = raw.id.filter(|id| plain_id(id))?;
+            let uris: Vec<String> = raw
+                .uris
+                .into_iter()
+                .filter(|u| u.strip_prefix("spotify:track:").is_some_and(plain_id))
+                .take(MAX_SONGS)
+                .collect();
+            Some(SiteMsg::Songs { id, uris, total: raw.total, error: raw.error.unwrap_or_default().chars().take(120).collect() })
+        }
         _ => None,
     }
-}
-
-/// A client that reads with the token of the web player. It cannot refresh the token: the
-/// page sends a fresh one now and then and the window builds a new client from it.
-pub fn site_client(token: &str) -> Client {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let session = Session {
-        client_id: "web-player".into(),
-        redirect_uri: String::new(),
-        token: Token { access_token: token.to_owned(), refresh_token: None, expires_at: now + 3000, scope: String::new() },
-    };
-    Client::new(session, None)
-}
-
-/// The first of the tokens the page used that an account stands behind. The page sends more
-/// than one (also one of a visitor who is not logged in, and ones for its own servers), so
-/// each is tried with `/me`. `candidates` are (host, token), the newest first. When none
-/// works the error says what each of them got.
-pub async fn working_client(candidates: &[(String, String)]) -> std::result::Result<Client, String> {
-    working_client_at(candidates, crate::client::API_BASE).await
-}
-
-/// [`working_client`] against another API address, for tests.
-pub async fn working_client_at(candidates: &[(String, String)], api_base: &str) -> std::result::Result<Client, String> {
-    let mut notes = Vec::new();
-    for (host, token) in candidates {
-        let client = site_client(token).with_base_urls(api_base, format!("{api_base}/token"));
-        match client.me().await {
-            Ok(_) => return Ok(client),
-            Err(Error::RateLimited(wait)) => notes.push(format!("{host}: rate limited, retry after {wait:?}")),
-            Err(e) => notes.push(format!("{}: {}", if host.is_empty() { "?" } else { host }, e.to_string().chars().take(70).collect::<String>())),
-        }
-    }
-    if candidates.is_empty() {
-        return Err("the page has not sent a token yet".into());
-    }
-    Err(notes.join("; "))
-}
-
-/// Spotify's own playlists the account has in its library, from the API with the web token.
-pub async fn made_for_you(client: &Client) -> Result<Found> {
-    let mut found = Found::default();
-    for page in 0..MAX_PAGES {
-        let items = patiently(|| client.my_playlists(50, page * 50)).await?;
-        let last = items.items.len() < 50;
-        found.total += items.items.len();
-        found.lists.extend(items.items.into_iter().filter_map(made_by_spotify));
-        if last {
-            break;
-        }
-    }
-    Ok(found)
-}
-
-/// What reading the library gave: the playlists of Spotify and how many playlists there were.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Found {
-    pub lists: Vec<Entry>,
-    pub total: usize,
-}
-
-fn made_by_spotify(p: Playlist) -> Option<Entry> {
-    let owner_is_spotify = p.owner.as_ref().is_some_and(|o| o.id == "spotify");
-    let id = p.id?;
-    (owner_is_spotify || id.starts_with(MADE_PREFIX)).then_some(Entry { id, name: p.name })
-}
-
-/// The songs of a playlist, up to a limit.
-pub async fn songs(client: &Client, id: &str) -> Result<Vec<Track>> {
-    let mut out = Vec::new();
-    let mut offset = 0;
-    while offset < MAX_SONGS {
-        let page = patiently(|| client.playlist_items(id, 100, offset)).await?;
-        let got = page.items.len() as u32;
-        out.extend(page.items.into_iter().filter_map(|i| i.item).filter(|t| t.uri.starts_with("spotify:track:")));
-        if got < 100 {
-            break;
-        }
-        offset += got;
-    }
-    Ok(out)
-}
-
-/// Joins the playlists the API listed and the ones the page showed. The API's names win, the
-/// page fills in the rest; the order is the API's first. Which of them are wanted is up to
-/// [`wanted`]; a list without a name is never wanted.
-pub fn merge(api: Vec<Entry>, page: &[Entry]) -> Vec<Entry> {
-    let mut out = api;
-    for e in page {
-        match out.iter_mut().find(|o| o.id == e.id) {
-            Some(known) if known.name.trim().is_empty() => known.name = e.name.clone(),
-            Some(_) => {}
-            None => out.push(e.clone()),
-        }
-    }
-    out
 }
 
 /// How often the copies are brought up to date.
 pub const SYNC_EVERY: Duration = Duration::from_secs(3600);
 
 /// The copies that are kept up to date: the id of a list of Spotify and the id of the
-/// playlist of the user that mirrors it, and when the copies were last brought up to date.
+/// playlist of the user that mirrors it, the lists that are wanted (as the library of the page
+/// showed them last) and when the copies were last brought up to date.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub struct Sync {
     #[serde(default)]
     pub copies: BTreeMap<String, String>,
+    #[serde(default)]
+    pub known: Vec<Entry>,
     /// Unix seconds of the last complete run.
     #[serde(default)]
     pub last: u64,
@@ -321,6 +309,27 @@ impl Sync {
     pub fn due(&self, now_secs: u64) -> bool {
         now_secs >= self.last + SYNC_EVERY.as_secs()
     }
+
+    /// Takes the wanted lists of what the library of the page showed. Returns whether that
+    /// changed what is known. Nothing is forgotten: the library of the page only draws the
+    /// rows that are in view, so a list that is not shown now may still be there.
+    pub fn learn(&mut self, shown: &[Entry]) -> bool {
+        let mut changed = false;
+        for e in shown.iter().filter(|e| wanted(&e.name)) {
+            match self.known.iter_mut().find(|k| k.id == e.id) {
+                Some(k) if k.name == e.name => {}
+                Some(k) => {
+                    k.name = e.name.clone();
+                    changed = true;
+                }
+                None => {
+                    self.known.push(e.clone());
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
 }
 
 /// The name of the playlist that mirrors a list of Spotify.
@@ -328,25 +337,43 @@ pub fn mirror_name(name: &str) -> String {
     format!("{name} (Cr1TiFy)")
 }
 
-/// Puts the songs of one list of Spotify into its mirror, made the first time. A mirror the
-/// user deleted is made again. Returns how many songs it holds now.
-pub async fn mirror(site: &Client, own: &Client, entry: &Entry, sync: &mut Sync) -> Result<usize> {
-    let uris: Vec<String> = songs(site, &entry.id).await?.into_iter().map(|t| t.uri).collect();
+/// What a mirror came to: the id of the playlist and whether it was made just now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mirrored {
+    pub id: String,
+    pub created: bool,
+}
+
+/// Puts the songs of one list of Spotify into its mirror, `copy` being the one made earlier.
+/// A mirror the user deleted is made again.
+pub async fn mirror(own: &Client, name: &str, uris: &[String], copy: Option<&str>) -> Result<Mirrored> {
     if uris.is_empty() {
-        return Err(Error::Auth(format!("Spotify gave no songs for {}", entry.name)));
+        return Err(Error::Auth(format!("Spotify gave no songs for {name}")));
     }
-    if let Some(copy) = sync.copies.get(&entry.id).cloned() {
-        match patiently(|| own.playlist_replace(&copy, &uris)).await {
-            Ok(()) => return Ok(uris.len()),
+    if let Some(copy) = copy {
+        match patiently(|| own.playlist_replace(copy, uris)).await {
+            Ok(()) => return Ok(Mirrored { id: copy.to_owned(), created: false }),
             Err(Error::Api { status: 403 | 404, .. }) => {}
             Err(e) => return Err(e),
         }
     }
-    let list = own.create_playlist(&mirror_name(&entry.name), false, Some("Kept up to date by Cr1TiFy from a playlist made by Spotify")).await?;
+    let id = new_playlist(own, &mirror_name(name), "Kept up to date by Cr1TiFy from a playlist made by Spotify", uris).await?;
+    Ok(Mirrored { id, created: true })
+}
+
+/// Makes a private playlist of the user with the songs (a copy of a day, not kept up to date).
+pub async fn save_copy(own: &Client, name: &str, uris: &[String]) -> Result<String> {
+    if uris.is_empty() {
+        return Err(Error::Auth(format!("Spotify gave no songs for {name}")));
+    }
+    new_playlist(own, name, "A copy of a playlist made by Spotify, saved by Cr1TiFy", uris).await
+}
+
+async fn new_playlist(own: &Client, name: &str, description: &str, uris: &[String]) -> Result<String> {
+    let list = own.create_playlist(name, false, Some(description)).await?;
     let id = list.id.ok_or_else(|| Error::Auth("Spotify gave no id for the new playlist".into()))?;
-    own.playlist_add(&id, &uris).await?;
-    sync.copies.insert(entry.id.clone(), id);
-    Ok(uris.len())
+    patiently(|| own.playlist_add(&id, uris)).await?;
+    Ok(id)
 }
 
 /// The name of the copy: the list's name and the day, so each week has its own.
@@ -361,37 +388,32 @@ mod tests {
 
     #[test]
     fn the_script_messages_are_read_and_the_rest_is_ignored() {
-        let token = "BQD".to_owned() + &"x".repeat(60);
-        assert_eq!(
-            parse(&format!(r#"{{"type":"token","token":"{token}","host":"api-partner.spotify.com"}}"#)),
-            Some(SiteMsg::Token { token: token.clone(), host: "api-partner.spotify.com".into() })
-        );
-        assert_eq!(parse(&format!(r#"{{"type":"token","token":"{token}"}}"#)), Some(SiteMsg::Token { token, host: String::new() }));
-        assert_eq!(parse(r#"{"type":"token","token":"short"}"#), None);
-        assert_eq!(parse(r#"{"type":"token","token":"two words in here that make it long enough"}"#), None);
         assert_eq!(parse("not json"), None);
         assert_eq!(parse(r#"{"type":"other"}"#), None);
+        assert_eq!(parse(r#"{"type":"token","token":"BQDxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}"#), None, "the token of the page is not read at all");
         assert_eq!(parse(r#"{"type":"info","text":"x | complete"}"#), Some(SiteMsg::Info("x | complete".into())));
+        assert_eq!(parse(r#"{"type":"session","in":true}"#), Some(SiteMsg::Session(true)));
+        assert_eq!(parse(r#"{"type":"session","in":false}"#), Some(SiteMsg::Session(false)));
         let lists = parse(r#"{"type":"library","lists":[{"id":"37i9dQZEVXcAbc","name":"Discover Weekly"},{"id":"abc123","name":"Mine"},{"id":"37i9dQZ/../x","name":"bad"}]}"#);
         assert_eq!(lists, Some(SiteMsg::Library(vec![Entry { id: "37i9dQZEVXcAbc".into(), name: "Discover Weekly".into() }])));
         assert_eq!(parse(r#"{"type":"library","lists":[]}"#), None);
     }
 
     #[test]
-    fn the_script_carries_the_prefix_and_no_placeholder() {
-        let s = script();
-        assert!(s.contains(MADE_PREFIX) && !s.contains("__PREFIX__"));
+    fn the_songs_of_a_playlist_are_taken_as_track_addresses_only() {
+        let msg = parse(r#"{"type":"songs","id":"37i9dQZF1E","uris":["spotify:track:a1","spotify:episode:b2","spotify:track:../x","spotify:track:c3"],"total":3,"error":""}"#);
+        assert_eq!(msg, Some(SiteMsg::Songs { id: "37i9dQZF1E".into(), uris: vec!["spotify:track:a1".into(), "spotify:track:c3".into()], total: 3, error: String::new() }));
+        let err = parse(r#"{"type":"songs","id":"abc","uris":[],"total":0,"error":"HTTP 401"}"#);
+        assert_eq!(err, Some(SiteMsg::Songs { id: "abc".into(), uris: Vec::new(), total: 0, error: "HTTP 401".into() }));
+        assert_eq!(parse(r#"{"type":"songs","id":"a/b","uris":[]}"#), None);
+        assert_eq!(parse(r#"{"type":"songs","uris":[]}"#), None);
     }
 
     #[test]
-    fn api_and_page_lists_are_joined_once() {
-        let e = |id: &str, name: &str| Entry { id: id.into(), name: name.into() };
-        let api = vec![e("a", "Release Radar"), e("b", ""), e("r", "Metal Radio")];
-        let page = [e("b", "Mixtape 1"), e("c", ""), e("d", "Dein Jahresrückblick")];
-        let merged = merge(api, &page);
-        assert_eq!(merged.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a", "b", "r", "c", "d"]);
-        assert_eq!(merged[1].name, "Mixtape 1");
-        assert_eq!(merged.iter().filter(|e| wanted(&e.name)).count(), 3);
+    fn the_script_carries_the_prefix_and_no_placeholder_and_never_reads_a_token() {
+        let s = script();
+        assert!(s.contains(MADE_PREFIX) && !s.contains("__PREFIX__"));
+        assert!(!s.to_lowercase().contains("bearer"), "the token of the page stays in the page");
     }
 
     #[test]
@@ -411,6 +433,7 @@ mod tests {
         sync.last = 10_000;
         assert!(!sync.due(10_000 + 3599) && sync.due(10_000 + 3600));
         sync.copies.insert("37i9dQZ1".into(), "abc".into());
+        sync.known.push(Entry { id: "37i9dQZ1".into(), name: "Mixtape 1".into() });
         let text = serde_json::to_string(&sync).unwrap();
         assert_eq!(serde_json::from_str::<Sync>(&text).unwrap(), sync);
         assert_eq!(serde_json::from_str::<Sync>("{}").unwrap(), Sync::default());
@@ -418,32 +441,21 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_is_named_after_the_day() {
-        assert_eq!(copy_name("Discover Weekly", 20_790), "Discover Weekly 2026-12-03");
+    fn the_wanted_lists_are_learned_from_the_library_and_never_forgotten() {
+        let e = |id: &str, name: &str| Entry { id: id.into(), name: name.into() };
+        let mut sync = Sync::default();
+        let shown = [e("a", "Release Radar"), e("r", "Metal Radio"), e("b", "Dein Mixtape 1"), e("c", "")];
+        assert!(sync.learn(&shown));
+        assert_eq!(sync.known, vec![e("a", "Release Radar"), e("b", "Dein Mixtape 1")]);
+        assert!(!sync.learn(&shown), "the same again changes nothing");
+        assert!(!sync.learn(&[e("r", "Metal Radio")]), "nothing wanted shown: nothing changes");
+        assert!(sync.learn(&[e("b", "Dein Mixtape 1 neu"), e("d", "Dein Mixtape 2")]));
+        assert_eq!(sync.known, vec![e("a", "Release Radar"), e("b", "Dein Mixtape 1 neu"), e("d", "Dein Mixtape 2")]);
     }
 
     #[test]
-    fn spotify_made_lists_are_told_by_owner_or_id_and_by_kind() {
-        let list = |id: &str, owner: &str, name: &str| Playlist {
-            id: Some(id.into()),
-            name: name.into(),
-            uri: String::new(),
-            description: None,
-            owner: Some(crate::models::PlaylistOwner { id: owner.into(), display_name: None }),
-            tracks: None,
-            images: Vec::new(),
-        };
-        assert!(made_by_spotify(list("x1", "spotify", "Release Radar")).is_some());
-        assert!(made_by_spotify(list("37i9dQZF1abc", "someone", "Mixtape 2")).is_some());
-        assert!(made_by_spotify(list("x1", "spotify", "Metal Radio")).is_some(), "told apart later, by name");
-        assert!(made_by_spotify(list("x1", "someone", "Release Radar")).is_none());
-    }
-
-    #[tokio::test]
-    async fn the_site_client_hands_out_the_page_token_and_cannot_refresh() {
-        let client = site_client("abc");
-        assert_eq!(client.token().await.unwrap(), "abc");
-        assert!(client.store().is_none());
+    fn a_copy_is_named_after_the_day() {
+        assert_eq!(copy_name("Discover Weekly", 20_790), "Discover Weekly 2026-12-03");
     }
 
     #[tokio::test]

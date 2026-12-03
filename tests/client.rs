@@ -367,54 +367,43 @@ async fn playlist_add_at_sends_the_position() {
 
 #[tokio::test]
 async fn a_mirror_of_a_list_by_spotify_is_made_once_updated_and_made_again_when_deleted() {
-    use cr1tify::spotify_site::{self, Entry, Sync};
-    let songs = r#"{"items":[{"track":{"name":"A","uri":"spotify:track:1","duration_ms":1000}},{"track":{"name":"B","uri":"spotify:track:2","duration_ms":1000}}],"total":2}"#;
-    let entry = Entry { id: "37i9dQZ1".into(), name: "Mixtape 1".into() };
-    let mut sync = Sync::default();
+    use cr1tify::spotify_site;
+    let uris = vec!["spotify:track:1".to_owned(), "spotify:track:2".to_owned()];
 
     // First run: the mirror is made and filled.
-    let (site_base, site_seen) = mock_server(vec![(200, songs)]).await;
     let (own_base, own_seen) = mock_server(vec![(200, r#"{"id":"mine1","name":"Mixtape 1 (Cr1TiFy)"}"#), (200, "{}")]).await;
-    let site = Client::new(session(3600), None).with_base_urls(site_base.clone(), format!("{site_base}/token"));
     let own = Client::new(session(3600), None).with_base_urls(own_base.clone(), format!("{own_base}/token"));
-    assert_eq!(spotify_site::mirror(&site, &own, &entry, &mut sync).await.unwrap(), 2);
-    assert_eq!(sync.copies.get("37i9dQZ1").map(String::as_str), Some("mine1"));
-    assert!(site_seen.lock().unwrap()[0].starts_with("GET /playlists/37i9dQZ1/items"));
+    let made = spotify_site::mirror(&own, "Mixtape 1", &uris, None).await.unwrap();
+    assert_eq!(made, spotify_site::Mirrored { id: "mine1".into(), created: true });
     let seen = own_seen.lock().unwrap().clone();
     assert!(seen[0].starts_with("POST /me/playlists") && seen[0].contains("Mixtape 1 (Cr1TiFy)"));
     assert!(seen[1].starts_with("POST /playlists/mine1/items"));
 
     // Second run: the same playlist is replaced, nothing new is made.
-    let (site_base, _) = mock_server(vec![(200, songs)]).await;
     let (own_base, own_seen) = mock_server(vec![(200, "{}")]).await;
-    let site = Client::new(session(3600), None).with_base_urls(site_base.clone(), format!("{site_base}/token"));
     let own = Client::new(session(3600), None).with_base_urls(own_base.clone(), format!("{own_base}/token"));
-    spotify_site::mirror(&site, &own, &entry, &mut sync).await.unwrap();
+    let again = spotify_site::mirror(&own, "Mixtape 1", &uris, Some("mine1")).await.unwrap();
+    assert_eq!(again, spotify_site::Mirrored { id: "mine1".into(), created: false });
     assert!(own_seen.lock().unwrap()[0].starts_with("PUT /playlists/mine1/items"));
 
     // The user deleted the mirror: it is made again under a new id.
-    let (site_base, _) = mock_server(vec![(200, songs)]).await;
     let (own_base, _) = mock_server(vec![(404, r#"{"error":{"message":"Not found"}}"#), (200, r#"{"id":"mine2","name":"x"}"#), (200, "{}")]).await;
-    let site = Client::new(session(3600), None).with_base_urls(site_base.clone(), format!("{site_base}/token"));
     let own = Client::new(session(3600), None).with_base_urls(own_base.clone(), format!("{own_base}/token"));
-    spotify_site::mirror(&site, &own, &entry, &mut sync).await.unwrap();
-    assert_eq!(sync.copies.get("37i9dQZ1").map(String::as_str), Some("mine2"));
+    let remade = spotify_site::mirror(&own, "Mixtape 1", &uris, Some("mine1")).await.unwrap();
+    assert_eq!(remade, spotify_site::Mirrored { id: "mine2".into(), created: true });
+
+    // No songs is an error, not an empty mirror.
+    assert!(spotify_site::mirror(&own, "Mixtape 1", &[], Some("mine2")).await.is_err());
 }
 
 #[tokio::test]
-async fn of_the_tokens_the_page_sent_the_first_with_an_account_is_used() {
+async fn a_copy_of_the_day_is_a_new_private_playlist_with_the_songs() {
     use cr1tify::spotify_site;
-    // The newest token has no account behind it (401), the older one has.
-    let (base, seen) = mock_server(vec![(401, r#"{"error":{"message":"Invalid access token"}}"#), (200, r#"{"id":"u1"}"#)]).await;
-    let tokens = [("api-partner.spotify.com".to_owned(), "anonymous-token".to_owned()), ("spclient.wg.spotify.com".to_owned(), "user-token".to_owned())];
-    let client = spotify_site::working_client_at(&tokens, &base).await.unwrap();
-    assert_eq!(client.token().await.unwrap(), "user-token");
-    assert!(seen.lock().unwrap()[1].to_lowercase().contains("authorization: bearer user-token"));
-
-    // None works: the error says what each got.
-    let (base, _) = mock_server(vec![(401, r#"{"error":{"message":"Invalid access token"}}"#)]).await;
-    let only = [("api-partner.spotify.com".to_owned(), "anonymous-token".to_owned())];
-    let err = spotify_site::working_client_at(&only, &base).await.err().unwrap();
-    assert!(err.contains("api-partner.spotify.com"), "{err}");
-    assert!(spotify_site::working_client_at(&[], &base).await.err().is_some_and(|e| e.contains("not sent a token")));
+    let (base, seen) = mock_server(vec![(200, r#"{"id":"copy1","name":"Release Radar 2026-12-03"}"#), (200, "{}")]).await;
+    let own = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    let id = spotify_site::save_copy(&own, "Release Radar 2026-12-03", &["spotify:track:1".to_owned()]).await.unwrap();
+    assert_eq!(id, "copy1");
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("POST /me/playlists") && seen[0].contains("Release Radar 2026-12-03"));
+    assert!(seen[1].starts_with("POST /playlists/copy1/items") && seen[1].contains("spotify:track:1"));
 }
