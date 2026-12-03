@@ -3077,6 +3077,27 @@ mod tests {
         assert_eq!(cards(&app).len(), 1);
     }
 
+    #[tokio::test]
+    async fn a_playlist_of_the_sidebar_opens_even_when_another_one_is_open() {
+        let mut gui = gui();
+        gui.app.tab = Tab::Playlists;
+        gui.app.apply(Msg::Playlists(vec![playlist("a"), playlist("b")]));
+        gui.app.apply(Msg::DetailTracks {
+            tab: Tab::Playlists,
+            name: "PL a".into(),
+            uri: "spotify:playlist:a".into(),
+            tracks: vec![track("t1"), track("t2")],
+            total: 2,
+            offset: 2,
+            append: false,
+        });
+        assert!(gui.app.detail_view().is_some());
+        // The click on the other playlist asks for that playlist and plays nothing.
+        let actions = gui.open_playlist(1);
+        assert!(gui.app.detail_view().is_none());
+        assert!(matches!(actions.as_slice(), [Action::LoadPlaylist { uri, .. }] if uri == "spotify:playlist:b"), "{actions:?}");
+    }
+
     #[test]
     fn color_image_keeps_size_and_pixels() {
         let mut img = RgbImage::new(3, 2);

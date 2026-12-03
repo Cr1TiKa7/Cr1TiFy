@@ -156,6 +156,11 @@ impl GuiApp {
     /// Switches to the playlists and opens the playlist at `idx` of the loaded ones.
     pub(super) fn open_playlist(&mut self, idx: usize) -> Vec<Action> {
         self.library_tab = Tab::Playlists;
+        // A playlist that is open is left first: its rows would take the click (select a song
+        // of it and play that) instead of the list of playlists.
+        if self.app.detail.as_ref().is_some_and(|d| d.tab == Tab::Playlists) {
+            self.app.detail = None;
+        }
         let mut actions = self.app.switch_tab(Tab::Playlists);
         actions.extend(self.app.select(idx));
         actions.extend(self.app.activate());
