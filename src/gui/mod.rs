@@ -2636,19 +2636,36 @@ impl GuiApp {
         }
         let th = &self.theme;
         let hover = resp.hovered() || resp.dragged();
-        let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
+        if hover {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // The rail lies on whole pixels, so its edges stay sharp, and it is a pill: the ends
+        // are half circles.
+        let ppp = ui.ctx().pixels_per_point();
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        let height = (4.0 * ppp).round() / ppp;
+        let rail = Rect::from_min_size(pos2(snap(rect.left()), snap(rect.center().y - height / 2.0)), vec2(snap(rect.width()), height));
+        let radius = height / 2.0;
         let painter = ui.painter();
         if let Some(bg) = th.style(&["slider"], false).background {
-            paint_fill(painter, rail, ROUND, bg, None);
+            paint_fill(painter, rail, radius, bg, None);
         }
         let frac = if max > 0.0 { (shown / max) as f32 } else { 0.0 };
-        let fill = Rect::from_min_size(rail.min, vec2(rail.width() * frac, rail.height()));
-        if let Some(bg) = th.style(&["slider-fill"], hover).background {
-            paint_fill(painter, fill, ROUND, bg, None);
+        // Never narrower than its own height, so that a small value still shows as a round dot.
+        let fill_width = if frac > 0.0 { (rail.width() * frac).max(height) } else { 0.0 };
+        let fill = Rect::from_min_size(rail.min, vec2(fill_width, rail.height()));
+        if fill_width > 0.0
+            && let Some(bg) = th.style(&["slider-fill"], hover).background
+        {
+            paint_fill(painter, fill, radius, bg, None);
         }
-        if hover || self.spotube() {
+        // The knob grows out of the end of the fill when the pointer comes near.
+        let show = ui.ctx().animate_bool_with_time(resp.id.with("knob"), hover || self.spotube(), 0.12);
+        if show > 0.01 {
             let knob = th.style(&["slider-knob"], false).background.map_or(Color32::WHITE, Fill::color);
-            painter.circle_filled(pos2(fill.right(), rail.center().y), 6.0, knob);
+            let center = pos2(fill.right().max(rail.left() + radius), rail.center().y);
+            painter.circle_filled(center + vec2(0.0, 1.0), 7.0 * show, Color32::from_black_alpha((60.0 * show) as u8));
+            painter.circle_filled(center, 6.0 * show, knob);
         }
         (resp.drag_stopped() || resp.clicked()).then_some(shown)
     }

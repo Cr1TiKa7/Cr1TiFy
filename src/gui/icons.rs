@@ -37,10 +37,30 @@ pub enum Icon {
     Mini,
 }
 
+/// A polygon with its corners rounded off by up to `radius`, as the points of the outline.
+fn rounded(pts: &[Pos2], radius: f32) -> Vec<Pos2> {
+    let n = pts.len();
+    let mut out = Vec::with_capacity(n * 5);
+    for i in 0..n {
+        let (prev, cur, next) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let (to_prev, to_next) = (prev - cur, next - cur);
+        let d = radius.min(to_prev.length() / 2.0).min(to_next.length() / 2.0);
+        let (a, b) = (cur + to_prev.normalized() * d, cur + to_next.normalized() * d);
+        // A quadratic curve from a to b that bends at the corner.
+        for k in 0..=4 {
+            let t = k as f32 / 4.0;
+            let u = 1.0 - t;
+            out.push(Pos2::new(u * u * a.x + 2.0 * u * t * cur.x + t * t * b.x, u * u * a.y + 2.0 * u * t * cur.y + t * t * b.y));
+        }
+    }
+    out
+}
+
 /// Draws `icon` into `rect`. `filled` fills the shapes that have an outline and a solid form.
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: bool) {
-    // Crisp edges: sizes and positions are laid on whole physical pixels, and lines are a
-    // whole number of pixels wide with their middle on a pixel (odd) or an edge (even).
+    // Lines and shapes are drawn with smooth edges (the painter blends the edge pixels), the
+    // size and the middle are laid on whole pixels so that the icon does not shimmer, and lines
+    // that run straight across are laid on whole pixels too, so that they stay sharp.
     let ppp = painter.pixels_per_point();
     let snap = |v: f32| (v * ppp).round() / ppp;
     let side = snap(rect.width().min(rect.height()));
@@ -49,7 +69,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
         vec2(side, side),
     );
     let p = |x: f32, y: f32| rect.min + vec2(x * side, y * side);
-    let width_px = (side * ppp / 16.0 + 0.2).floor().max(1.0);
+    let width_px = (side * ppp * 0.09).round().max(1.0);
     let stroke = Stroke::new(width_px / ppp, color);
     let odd = width_px % 2.0 == 1.0;
     let on_line = |v: f32| if odd { ((v * ppp).floor() + 0.5) / ppp } else { snap(v) };
@@ -57,19 +77,26 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
         let q = p(x, y);
         Pos2::new(snap(q.x), snap(q.y))
     };
-    let pl = |x: f32, y: f32| {
-        let q = p(x, y);
-        Pos2::new(on_line(q.x), on_line(q.y))
-    };
+    // A line through the points. A point next to a horizontal segment gets its y on a pixel
+    // line, next to a vertical one its x; slanted lines stay where they are.
     let line = |pts: &[(f32, f32)]| {
-        painter.add(Shape::line(pts.iter().map(|&(x, y)| pl(x, y)).collect(), stroke));
+        let eps = 1e-4;
+        let n = pts.len();
+        let points: Vec<Pos2> = (0..n)
+            .map(|i| {
+                let q = p(pts[i].0, pts[i].1);
+                let neighbors = [i.checked_sub(1), (i + 1 < n).then_some(i + 1)];
+                let horizontal = neighbors.iter().flatten().any(|&j| (pts[j].1 - pts[i].1).abs() < eps);
+                let vertical = neighbors.iter().flatten().any(|&j| (pts[j].0 - pts[i].0).abs() < eps);
+                Pos2::new(if vertical { on_line(q.x) } else { q.x }, if horizontal { on_line(q.y) } else { q.y })
+            })
+            .collect();
+        painter.add(Shape::line(points, stroke));
     };
+    // A filled shape with softly rounded corners.
     let solid = |pts: &[(f32, f32)]| {
-        painter.add(Shape::convex_polygon(
-            pts.iter().map(|&(x, y)| pe(x, y)).collect(),
-            color,
-            Stroke::NONE,
-        ));
+        let outline: Vec<Pos2> = pts.iter().map(|&(x, y)| p(x, y)).collect();
+        painter.add(Shape::convex_polygon(rounded(&outline, side * 0.07), color, Stroke::NONE));
     };
     let bar = |x0: f32, y0: f32, x1: f32, y1: f32| {
         let (a, b) = (pe(x0, y0), pe(x1, y1));
@@ -113,6 +140,13 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
             painter.add(Shape::line(vec![p(0.43, 0.44), p(0.53, 0.38), p(0.53, 0.62)], bold));
         }
         Icon::Heart => {
+            // Segments with round joints: a closed line gets spikes at the sharp tips.
+            let outline = |pts: &[Pos2], stroke: Stroke| {
+                for i in 0..pts.len() {
+                    painter.line_segment([pts[i], pts[(i + 1) % pts.len()]], stroke);
+                    painter.circle_filled(pts[i], stroke.width / 2.0, stroke.color);
+                }
+            };
             // The classic parametric heart, scaled into the unit square.
             let pts: Vec<Pos2> = (0..48)
                 .map(|i| {
@@ -134,12 +168,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
                     mesh.add_triangle(0, 1 + i, 1 + (i + 1) % pts.len() as u32);
                 }
                 painter.add(Shape::mesh(mesh));
+                // The outline in the same color smooths the edge of the mesh.
+                outline(&pts, Stroke::new(1.2, color));
             } else {
-                // Segments with round joints: a closed line gets spikes at the sharp tips.
-                for i in 0..pts.len() {
-                    painter.line_segment([pts[i], pts[(i + 1) % pts.len()]], stroke);
-                    painter.circle_filled(pts[i], stroke.width / 2.0, color);
-                }
+                outline(&pts, stroke);
             }
         }
         Icon::Queue => {
@@ -159,9 +191,17 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
             line(&[(0.32, 0.82), (0.68, 0.82)]);
         }
         Icon::Volume => {
-            solid(&[(0.12, 0.40), (0.30, 0.40), (0.52, 0.20), (0.52, 0.80), (0.30, 0.60), (0.12, 0.60)]);
-            line(&[(0.64, 0.38), (0.72, 0.50), (0.64, 0.62)]);
-            line(&[(0.74, 0.26), (0.86, 0.50), (0.74, 0.74)]);
+            solid(&[(0.10, 0.40), (0.28, 0.40), (0.50, 0.20), (0.50, 0.80), (0.28, 0.60), (0.10, 0.60)]);
+            // Two waves, as arcs around the speaker.
+            for radius in [0.20, 0.34] {
+                let arc: Vec<(f32, f32)> = (0..=8)
+                    .map(|i| {
+                        let a = (-0.8 + 1.6 * i as f32 / 8.0) * 0.62;
+                        (0.46 + radius * a.cos(), 0.5 + radius * a.sin() * 1.15)
+                    })
+                    .collect();
+                line(&arc);
+            }
         }
         Icon::Muted => {
             solid(&[(0.10, 0.40), (0.28, 0.40), (0.50, 0.20), (0.50, 0.80), (0.28, 0.60), (0.10, 0.60)]);
