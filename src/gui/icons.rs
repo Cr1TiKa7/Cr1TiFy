@@ -56,6 +56,26 @@ fn rounded(pts: &[Pos2], radius: f32) -> Vec<Pos2> {
     out
 }
 
+/// A line through the points with its inner corners rounded off by up to `radius`.
+fn rounded_line(pts: &[(f32, f32)], radius: f32) -> Vec<(f32, f32)> {
+    let n = pts.len();
+    let mut out = vec![pts[0]];
+    for i in 1..n - 1 {
+        let (prev, cur, next) = (pts[i - 1], pts[i], pts[i + 1]);
+        let (v1, v2) = ((prev.0 - cur.0, prev.1 - cur.1), (next.0 - cur.0, next.1 - cur.1));
+        let (l1, l2) = (v1.0.hypot(v1.1), v2.0.hypot(v2.1));
+        let d = radius.min(l1 / 2.0).min(l2 / 2.0);
+        let (a, b) = ((cur.0 + v1.0 / l1 * d, cur.1 + v1.1 / l1 * d), (cur.0 + v2.0 / l2 * d, cur.1 + v2.1 / l2 * d));
+        for k in 0..=6 {
+            let t = k as f32 / 6.0;
+            let u = 1.0 - t;
+            out.push((u * u * a.0 + 2.0 * u * t * cur.0 + t * t * b.0, u * u * a.1 + 2.0 * u * t * cur.1 + t * t * b.1));
+        }
+    }
+    out.push(pts[n - 1]);
+    out
+}
+
 /// Draws `icon` into `rect`. `filled` fills the shapes that have an outline and a solid form.
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: bool) {
     // Lines and shapes are drawn with smooth edges (the painter blends the edge pixels), the
@@ -119,25 +139,21 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, filled: 
             solid(&[(0.20, 0.22), (0.20, 0.78), (0.68, 0.50)]);
         }
         Icon::Shuffle => {
-            line(&[(0.10, 0.30), (0.38, 0.30), (0.62, 0.70), (0.78, 0.70)]);
-            line(&[(0.10, 0.70), (0.38, 0.70), (0.62, 0.30), (0.78, 0.30)]);
-            solid(&[(0.76, 0.18), (0.76, 0.42), (0.94, 0.30)]);
-            solid(&[(0.76, 0.58), (0.76, 0.82), (0.94, 0.70)]);
+            line(&rounded_line(&[(0.10, 0.30), (0.36, 0.30), (0.62, 0.70), (0.72, 0.70)], 0.06));
+            line(&rounded_line(&[(0.10, 0.70), (0.36, 0.70), (0.62, 0.30), (0.72, 0.30)], 0.06));
+            solid(&[(0.70, 0.55), (0.70, 0.85), (0.91, 0.70)]);
+            solid(&[(0.70, 0.15), (0.70, 0.45), (0.91, 0.30)]);
         }
-        Icon::Repeat => {
-            line(&[(0.14, 0.62), (0.14, 0.36), (0.70, 0.36)]);
-            solid(&[(0.68, 0.22), (0.68, 0.50), (0.90, 0.36)]);
-            line(&[(0.86, 0.38), (0.86, 0.64), (0.30, 0.64)]);
-            solid(&[(0.32, 0.50), (0.32, 0.78), (0.10, 0.64)]);
-        }
-        Icon::RepeatOne => {
-            line(&[(0.14, 0.62), (0.14, 0.34), (0.70, 0.34)]);
-            solid(&[(0.68, 0.20), (0.68, 0.48), (0.90, 0.34)]);
-            line(&[(0.86, 0.38), (0.86, 0.66), (0.30, 0.66)]);
-            solid(&[(0.32, 0.52), (0.32, 0.80), (0.10, 0.66)]);
-            // The 1 in the middle, drawn bold.
-            let bold = Stroke::new((side / 11.0).max(1.4), color);
-            painter.add(Shape::line(vec![p(0.43, 0.44), p(0.53, 0.38), p(0.53, 0.62)], bold));
+        Icon::Repeat | Icon::RepeatOne => {
+            line(&rounded_line(&[(0.16, 0.62), (0.16, 0.30), (0.64, 0.30)], 0.10));
+            solid(&[(0.62, 0.15), (0.62, 0.45), (0.84, 0.30)]);
+            line(&rounded_line(&[(0.84, 0.38), (0.84, 0.70), (0.36, 0.70)], 0.10));
+            solid(&[(0.38, 0.55), (0.38, 0.85), (0.16, 0.70)]);
+            if icon == Icon::RepeatOne {
+                // The 1 in the middle, drawn bold.
+                let bold = Stroke::new((side / 11.0).max(1.4), color);
+                painter.add(Shape::line(vec![p(0.44, 0.44), p(0.52, 0.39), p(0.52, 0.61)], bold));
+            }
         }
         Icon::Heart => {
             // Segments with round joints: a closed line gets spikes at the sharp tips.
