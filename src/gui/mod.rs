@@ -2250,6 +2250,18 @@ impl GuiApp {
         ui.scope_builder(UiBuilder::new().max_rect(right), |ui| self.player_right(ui));
     }
 
+    /// An icon that is on or off (shuffle, repeat): besides the color of the theme, which can
+    /// be too close to the color of the others (a light cover, a pale accent), a dot under the
+    /// icon says it is on.
+    fn toggle_icon(&self, ui: &mut egui::Ui, icon: Icon, size: f32, on: bool, label: &str) -> egui::Response {
+        let resp = self.icon_button(ui, icon, size, on).on_hover_text(label);
+        if on {
+            let color = self.theme.style(&["icon", "active"], resp.hovered()).color.unwrap_or(Color32::WHITE);
+            ui.painter().circle_filled(pos2(resp.rect.center().x, resp.rect.bottom() - 1.0), 2.0, color);
+        }
+        resp
+    }
+
     fn player_left(&mut self, ui: &mut egui::Ui) {
         let th = self.theme.clone();
         let text = th.color(&["player"], Color32::WHITE);
@@ -2374,7 +2386,7 @@ impl GuiApp {
         let controls = Rect::from_center_size(controls.center(), vec2(total, 40.0));
         ui.scope_builder(UiBuilder::new().max_rect(controls).layout(centered), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if self.icon_button(ui, Icon::Shuffle, 22.0, shuffle).clicked() {
+            if self.toggle_icon(ui, Icon::Shuffle, 22.0, shuffle, if shuffle { "Shuffle is on" } else { "Shuffle is off" }).clicked() {
                 actions.extend(self.toggle_shuffle_and_refresh());
             }
             if self.icon_button(ui, Icon::Prev, 20.0, false).clicked() {
@@ -2404,7 +2416,7 @@ impl GuiApp {
             if self.icon_button(ui, Icon::Next, 20.0, false).clicked() {
                 actions.push(Action::Next);
             }
-            if self.icon_button(ui, if repeat_one { Icon::RepeatOne } else { Icon::Repeat }, 22.0, repeat_on).clicked() {
+            if self.toggle_icon(ui, if repeat_one { Icon::RepeatOne } else { Icon::Repeat }, 22.0, repeat_on, if repeat_one { "Repeat the song" } else if repeat_on { "Repeat is on" } else { "Repeat is off" }).clicked() {
                 actions.extend(self.cycle_repeat_and_refresh());
             }
         });
@@ -2461,7 +2473,7 @@ impl GuiApp {
         let controls = Rect::from_center_size(pos2(area.center().x, mid + 19.0), vec2(total, 40.0));
         ui.scope_builder(UiBuilder::new().max_rect(controls).layout(centered), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            if self.icon_button(ui, Icon::Shuffle, 22.0, shuffle).clicked() {
+            if self.toggle_icon(ui, Icon::Shuffle, 22.0, shuffle, if shuffle { "Shuffle is on" } else { "Shuffle is off" }).clicked() {
                 actions.extend(self.toggle_shuffle_and_refresh());
             }
             if self.icon_button(ui, Icon::Prev, 20.0, false).clicked() {
@@ -2473,7 +2485,7 @@ impl GuiApp {
             if self.icon_button(ui, Icon::Next, 20.0, false).clicked() {
                 actions.push(Action::Next);
             }
-            if self.icon_button(ui, if repeat_one { Icon::RepeatOne } else { Icon::Repeat }, 22.0, repeat_on).clicked() {
+            if self.toggle_icon(ui, if repeat_one { Icon::RepeatOne } else { Icon::Repeat }, 22.0, repeat_on, if repeat_one { "Repeat the song" } else if repeat_on { "Repeat is on" } else { "Repeat is off" }).clicked() {
                 actions.extend(self.cycle_repeat_and_refresh());
             }
         });
