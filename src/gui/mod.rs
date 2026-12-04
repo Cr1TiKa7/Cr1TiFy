@@ -1125,9 +1125,11 @@ impl GuiApp {
         self.cover_colors_active().then(|| self.cover_palette.as_ref().map(|(_, p)| *p)).flatten()
     }
 
-    /// The accent that replaces the one of the theme: the cover's, or the one picked in Settings.
+    /// The accent that replaces the one of the theme: the cover's, or the one picked in
+    /// Settings. A cover without color (gray, black and white) gives no accent: the icons that
+    /// are on would look like the others.
     fn effective_accent(&self) -> Option<Color32> {
-        self.cover_palette().map(|p| p.accent).or(self.accent)
+        self.cover_palette().filter(|p| p.is_colorful()).map(|p| p.accent).or(self.accent)
     }
 
     /// `fill` with its top color replaced by the tint of the cover, if the page follows the cover.

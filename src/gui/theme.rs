@@ -508,6 +508,18 @@ mod tests {
     }
 
     #[test]
+    fn the_icons_that_are_on_take_the_accent_in_every_bundled_theme() {
+        let blue = Color32::from_rgb(30, 144, 255);
+        for (name, css) in BUILTIN {
+            let theme = Theme::parse_with_accent(name, css, Some(blue));
+            for hover in [false, true] {
+                assert_eq!(theme.style(&["icon", "active"], hover).color, Some(blue), "{name} hover {hover}");
+            }
+            assert_ne!(theme.style(&["icon"], false).color, Some(blue), "{name}: off is not the accent");
+        }
+    }
+
+    #[test]
     fn parses_colors() {
         assert_eq!(parse_color("#fff"), Some(c(255, 255, 255)));
         assert_eq!(parse_color("#1ed760"), Some(c(30, 215, 96)));

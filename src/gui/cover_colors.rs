@@ -14,6 +14,18 @@ pub struct Palette {
     pub accent: Color32,
 }
 
+impl Palette {
+    /// Whether the accent has a color at all. A gray or black and white cover gives a gray
+    /// accent, which shows nothing a gray icon does not (the chosen accent is used then).
+    pub fn is_colorful(&self) -> bool {
+        let (_, s, _) = hsv([self.accent.r() as f32, self.accent.g() as f32, self.accent.b() as f32]);
+        s >= MIN_SATURATION
+    }
+}
+
+/// How saturated (0 to 1) an accent has to be to count as a color.
+const MIN_SATURATION: f32 = 0.2;
+
 /// Side of the blur image in pixels.
 const BLUR_SIDE: usize = 96;
 /// Radius (in cells of the blur image) and number of the box blur passes: three passes
@@ -208,6 +220,16 @@ mod tests {
         }
         let p = palette(&img);
         assert!(p.accent.g() > p.accent.r() + 40, "{:?}", p.accent);
+    }
+
+    #[test]
+    fn only_a_cover_with_color_gives_a_colored_accent() {
+        assert!(!palette(&solid(128, 128, 128)).is_colorful());
+        assert!(!palette(&solid(20, 20, 22)).is_colorful());
+        assert!(!palette(&solid(235, 235, 235)).is_colorful());
+        assert!(palette(&solid(230, 30, 30)).is_colorful());
+        assert!(palette(&solid(60, 100, 200)).is_colorful(), "a blue cover keeps its blue");
+        assert!(!palette(&solid(10, 20, 60)).is_colorful(), "a very dark one is lifted to nearly white");
     }
 
     #[test]
