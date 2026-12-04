@@ -669,6 +669,10 @@ struct GuiApp {
     rediscover_key: (usize, usize, usize, usize, u64),
     /// The chips above the discography of an artist.
     disco: artist_view::Disco,
+    /// The discography as a list of all releases with their songs, instead of cards.
+    disco_list: bool,
+    /// A song of the list that was started while the releases after it were still loading.
+    disco_play: Option<artist_view::DiscoPlay>,
     list_filter_key: String,
     /// The logout was asked for in the settings and waits for the second click.
     confirm_logout: bool,
@@ -844,6 +848,8 @@ impl GuiApp {
             tray_tip: String::new(),
             menu_intent: None,
             disco: artist_view::Disco::default(),
+            disco_list: false,
+            disco_play: None,
             list_filter_key: String::new(),
             confirm_logout: false,
             logout_requested: false,
@@ -3496,6 +3502,64 @@ mod tests {
         })).unwrap();
         let range = RangeStats { tracks: (0..12).map(track).collect(), artists: (0..12).map(artist).collect() };
         Stats { ranges: [range.clone(), range.clone(), range], recent: vec![Played { track: track(1), played_at: "2026-12-02T10:00:00Z".into() }] }
+    }
+
+    fn sample_artist_with_releases(gui: &mut GuiApp) {
+        let album = |id: &str, kind: &str, n: u32| -> crate::models::Album {
+            serde_json::from_value(serde_json::json!({ "id": id, "name": format!("Release {id}"), "uri": format!("spotify:album:{id}"), "album_type": kind, "total_tracks": n, "release_date": "2024-05-03" })).unwrap()
+        };
+        let artist: crate::models::Artist = serde_json::from_value(serde_json::json!({ "id": "ar", "name": "Band", "uri": "spotify:artist:ar" })).unwrap();
+        gui.show_artist = true;
+        gui.app.open_artist(&artist, None);
+        gui.app.apply(Msg::ArtistLoaded { id: "ar".into(), tracks: vec![track("p1")], albums: vec![album("x1", "single", 1), album("x2", "album", 3), album("x3", "album", 2), album("x4", "album", 2)] });
+    }
+
+    #[tokio::test]
+    async fn the_discography_as_a_list_asks_a_few_releases_at_a_time_and_plays_across_them() {
+        use crate::tui::app::AlbumSongs;
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        sample_artist_with_releases(&mut gui);
+        frame(&mut gui, &ctx);
+        assert!(gui.app.album_songs.is_empty(), "cards do not ask for the songs");
+
+        gui.disco_list = true;
+        frame(&mut gui, &ctx);
+        let loading = |gui: &GuiApp| gui.app.album_songs.values().filter(|s| matches!(s, AlbumSongs::Loading)).count();
+        assert_eq!(loading(&gui), 3, "three at a time");
+        assert!(!gui.app.album_songs.contains_key("x4"));
+
+        // The songs arrive: the fourth release is asked for and every page state draws.
+        let song = |i: usize, id: &str| track(&format!("{id}{i}"));
+        gui.app.apply(Msg::AlbumTracks { id: "x1".into(), tracks: vec![song(0, "x1")] });
+        gui.app.apply(Msg::AlbumTracks { id: "x2".into(), tracks: (0..3).map(|i| song(i, "x2")).collect() });
+        gui.app.apply(Msg::AlbumTracksFailed { id: "x3".into(), error: "429".into() });
+        frame(&mut gui, &ctx);
+        assert!(gui.app.album_songs.contains_key("x4"));
+        gui.app.apply(Msg::AlbumTracks { id: "x4".into(), tracks: (0..2).map(|i| song(i, "x4")).collect() });
+        for filter in [artist_view::Disco::All, artist_view::Disco::Albums, artist_view::Disco::Singles] {
+            gui.disco = filter;
+            frame(&mut gui, &ctx);
+        }
+        gui.disco = artist_view::Disco::All;
+
+        // A song started while a later release is still unknown waits, and goes away when
+        // the filter changes.
+        gui.app.album_songs.insert("x4".into(), AlbumSongs::Loading);
+        gui.disco_play = Some(artist_view::DiscoPlay { artist: "ar".into(), disco: gui.disco, album: "x1".into(), track: 0 });
+        frame(&mut gui, &ctx);
+        assert!(gui.disco_play.is_some(), "still waiting for x4");
+        gui.disco = artist_view::Disco::Singles;
+        frame(&mut gui, &ctx);
+        assert!(gui.disco_play.is_none(), "the filter changed");
+
+        // Once everything is there the song plays and the request is gone.
+        gui.disco = artist_view::Disco::All;
+        gui.app.apply(Msg::AlbumTracks { id: "x4".into(), tracks: (0..2).map(|i| song(i, "x4")).collect() });
+        gui.disco_play = Some(artist_view::DiscoPlay { artist: "ar".into(), disco: gui.disco, album: "x1".into(), track: 0 });
+        frame(&mut gui, &ctx);
+        assert!(gui.disco_play.is_none(), "played");
     }
 
     #[tokio::test]

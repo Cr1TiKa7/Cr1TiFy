@@ -3,11 +3,17 @@
 //! artists, and takes the place of the normal content like the lyrics do.
 
 use super::*;
-use crate::models::Artist;
-use crate::tui::app::artist_id;
+use crate::models::{Artist, Track};
+use crate::queue_playlist::DIRECT_LIMIT;
+use crate::tui::app::{AlbumSongs, artist_id};
+use std::collections::HashMap;
 
 /// How many songs the "Popular" list shows.
 const POPULAR: usize = 5;
+/// How many releases of the list are asked for their songs at the same time (Spotify limits
+/// the app hard).
+const SONGS_IN_FLIGHT: usize = 3;
+const SONG_ROW: f32 = 30.0;
 
 /// Which releases the discography shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,6 +38,46 @@ impl Disco {
             Disco::Singles => is_single(album),
         }
     }
+}
+
+/// What starting a song of the list plays: the rest of its release and all releases after
+/// it that the filter shows.
+#[derive(Debug, PartialEq)]
+pub(super) enum Queue {
+    /// Some release after it has not loaded yet.
+    Waiting,
+    Ready(Vec<String>),
+}
+
+/// A song that was started in the list while the releases after it were still loading.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct DiscoPlay {
+    pub artist: String,
+    pub disco: Disco,
+    /// ID of the release and the place of the song in it.
+    pub album: String,
+    pub track: usize,
+}
+
+/// The songs to play when song `track` (0-based) of release `album` is started in the list.
+/// A release whose songs could not be loaded is left out.
+pub(super) fn queue_from(albums: &[Album], disco: Disco, songs: &HashMap<String, AlbumSongs>, album: &str, track: usize) -> Queue {
+    let mut uris = Vec::new();
+    let mut started = false;
+    for release in albums.iter().filter(|a| disco.shows(a)) {
+        let Some(id) = release.id.as_deref() else { continue };
+        if !started && id != album {
+            continue;
+        }
+        let skip = if started { 0 } else { track };
+        started = true;
+        match songs.get(id) {
+            Some(AlbumSongs::Ready(tracks)) => uris.extend(tracks.iter().skip(skip).filter(|t| !t.uri.is_empty()).map(|t| t.uri.clone())),
+            Some(AlbumSongs::Failed(_)) => {}
+            _ => return Queue::Waiting,
+        }
+    }
+    Queue::Ready(uris)
 }
 
 /// "2024  \u{b7}  Album".
@@ -136,12 +182,18 @@ impl GuiApp {
                     ui.add_space(20.0);
                 }
                 if !view.albums.is_empty() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(rich("Discography", 22.0, title));
                         ui.add_space(12.0);
                         for (kind, label) in [(Disco::All, "All"), (Disco::Albums, "Albums & EPs"), (Disco::Singles, "Singles")] {
                             if ui.selectable_label(self.disco == kind, rich(label, 14.0, Color32::PLACEHOLDER)).clicked() {
                                 self.disco = kind;
+                            }
+                        }
+                        ui.add_space(12.0);
+                        for (list, label, hint) in [(false, "Cards", "The releases as covers"), (true, "List", "All releases one below the other, with their songs")] {
+                            if ui.selectable_label(self.disco_list == list, rich(label, 14.0, Color32::PLACEHOLDER)).on_hover_text(hint).clicked() {
+                                self.disco_list = list;
                             }
                         }
                     });
@@ -152,7 +204,15 @@ impl GuiApp {
                     if shown.is_empty() {
                         ui.label(rich("Nothing of this kind", 14.0, muted));
                     }
-                    for (r, chunk) in shown.chunks(cols).enumerate() {
+                    if self.disco_list {
+                        let mut start = None;
+                        self.draw_release_list(ui, &shown, &mut actions, &mut open_album, &mut start);
+                        if let Some((album, track)) = start {
+                            self.disco_play = Some(DiscoPlay { artist: view.id.clone(), disco: self.disco, album, track });
+                        }
+                    }
+                    let cards = if self.disco_list { &[][..] } else { &shown[..] };
+                    for (r, chunk) in cards.chunks(cols).enumerate() {
                         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
                         for (c, album) in chunk.iter().enumerate() {
                             let card = Card { title: album.name.clone(), subtitle: release_line(album), uri: album.uri.clone(), image: image_url(&album.images) };
@@ -173,16 +233,203 @@ impl GuiApp {
                 ui.add_space(20.0);
             });
         });
+        self.play_pending_song(ui.ctx(), &view, &mut actions);
         self.run(actions);
         if let Some((id, name, uri, image)) = open_album {
             self.open_album_by_uri(id, name, uri, image);
         }
+    }
+
+    /// Plays the song that was started in the list as soon as the releases after it are
+    /// loaded. It is dropped when the page, the filter or the view changes meanwhile.
+    fn play_pending_song(&mut self, ctx: &egui::Context, view: &crate::tui::app::ArtistView, actions: &mut Vec<Action>) {
+        let Some(want) = self.disco_play.clone() else { return };
+        if want.artist != view.id || want.disco != self.disco || !self.disco_list || !self.show_artist {
+            self.disco_play = None;
+            return;
+        }
+        match queue_from(&view.albums, want.disco, &self.app.album_songs, &want.album, want.track) {
+            Queue::Waiting => {
+                self.app.apply(Msg::Notice("Loading the releases to play them one after the other...".into()));
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            Queue::Ready(uris) => {
+                self.disco_play = None;
+                if uris.is_empty() {
+                    return;
+                }
+                if uris.len() > DIRECT_LIMIT {
+                    self.app.apply(Msg::Notice(format!("Playing {} songs through the playlist \"Cr1TiFy queue (temporary)\"", uris.len())));
+                }
+                actions.push(Action::PlayMany(uris));
+            }
+        }
+    }
+
+    /// The releases one below the other, each with its songs (loaded a few at a time).
+    fn draw_release_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        shown: &[&Album],
+        actions: &mut Vec<Action>,
+        open_album: &mut Option<(String, String, String, Option<String>)>,
+        start: &mut Option<(String, usize)>,
+    ) {
+        let th = self.theme.clone();
+        let muted = th.color(&["muted"], Color32::GRAY);
+        let title = th.color(&["title"], Color32::WHITE);
+        let playing = self.app.current_track().map(|t| t.uri.clone());
+        // Nothing arrives while the page is drawn, so the answers can be worked on in here.
+        let mut songs = std::mem::take(&mut self.app.album_songs);
+        let mut loading = songs.values().filter(|s| matches!(s, AlbumSongs::Loading)).count();
+        for id in shown.iter().filter_map(|a| a.id.as_ref()) {
+            if loading >= SONGS_IN_FLIGHT {
+                break;
+            }
+            if !songs.contains_key(id) {
+                songs.insert(id.clone(), AlbumSongs::Loading);
+                actions.push(Action::LoadAlbumTracks { id: id.clone() });
+                loading += 1;
+            }
+        }
+        if songs.values().any(|s| matches!(s, AlbumSongs::Loading)) {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        for (r, album) in shown.iter().enumerate() {
+            let Some(id) = album.id.clone() else { continue };
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                let (img, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+                match image_url(&album.images).and_then(|u| self.thumb(&u)) {
+                    Some(tex) => {
+                        egui::Image::new(&tex).corner_radius(corner(4.0, img)).fit_to_exact_size(img.size()).paint_at(ui, img);
+                    }
+                    None => {
+                        ui.painter().rect_filled(img, corner(4.0, img), Color32::from_white_alpha(16));
+                    }
+                }
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    let name = ui.add(egui::Label::new(rich(&album.name, 17.0, title)).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if name.clicked() {
+                        *open_album = Some((id.clone(), album.name.clone(), album.uri.clone(), image_url(&album.images)));
+                    }
+                    let count = album.total_tracks.map(|n| format!("  \u{b7}  {n} songs")).unwrap_or_default();
+                    ui.label(rich(format!("{}{count}", release_line(album)), 12.0, muted));
+                });
+                ui.add_space(8.0);
+                if self.round_play_button(ui, 34.0).on_hover_text("Play this release and the ones after it").clicked() {
+                    *start = Some((id.clone(), 0));
+                }
+            });
+            ui.add_space(4.0);
+            match songs.get(&id) {
+                Some(AlbumSongs::Ready(tracks)) => {
+                    for (i, track) in tracks.iter().enumerate() {
+                        let now = !track.uri.is_empty() && playing.as_deref() == Some(track.uri.as_str());
+                        if self.song_row(ui, (r, i), i + 1, track, now) {
+                            *start = Some((id.clone(), i));
+                        }
+                    }
+                }
+                Some(AlbumSongs::Failed(error)) => {
+                    let error = error.clone();
+                    ui.horizontal(|ui| {
+                        ui.label(rich(format!("Could not load the songs: {error}"), 13.0, Color32::from_rgb(255, 107, 107)));
+                        if ui.small_button("Retry").clicked() {
+                            songs.remove(&id);
+                        }
+                    });
+                }
+                _ => {
+                    ui.label(rich("Loading...", 13.0, muted));
+                }
+            }
+        }
+        self.app.album_songs = songs;
+    }
+
+    /// One song of a release in the list. True when it was clicked.
+    fn song_row(&mut self, ui: &mut egui::Ui, id: (usize, usize), number: usize, track: &Track, playing: bool) -> bool {
+        let th = self.theme.clone();
+        let body = th.color(&["body"], Color32::WHITE);
+        let text = if playing { th.color(&["accent"], body) } else { body };
+        let muted = th.color(&["muted"], Color32::GRAY);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SONG_ROW), Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return false;
+        }
+        let resp = ui.interact(rect, ui.scope_id().with(("song row", id)), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, 4.0, Color32::from_white_alpha(18));
+        }
+        let painter = ui.painter().with_clip_rect(Rect::from_min_max(pos2(rect.left() + 40.0, rect.top()), pos2(rect.right() - 56.0, rect.bottom())));
+        ui.painter().text(pos2(rect.left() + 20.0, rect.center().y), Align2::CENTER_CENTER, number.to_string(), FontId::proportional(13.0), if playing { text } else { muted });
+        painter.text(pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, &track.name, FontId::proportional(14.0), text);
+        ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, format_duration(track.duration_ms), FontId::proportional(13.0), muted);
+        let subject = Subject::from_track(track);
+        let (mut actions, mut intent) = (Vec::new(), None);
+        resp.context_menu(|ui| self.subject_menu(ui, &subject, &mut actions, &mut intent));
+        self.run(actions);
+        if intent.is_some() {
+            self.menu_intent = intent;
+        }
+        resp.clicked()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn release(id: &str, kind: &str, tracks: u32) -> Album {
+        serde_json::from_value(serde_json::json!({ "id": id, "name": id, "uri": format!("spotify:album:{id}"), "album_type": kind, "total_tracks": tracks })).unwrap()
+    }
+
+    fn songs_of(album: &str, n: usize) -> AlbumSongs {
+        let track = |i: usize| -> Track {
+            serde_json::from_value(serde_json::json!({ "name": format!("{album} {i}"), "uri": format!("spotify:track:{album}{i}"), "duration_ms": 1000 })).unwrap()
+        };
+        AlbumSongs::Ready((0..n).map(track).collect())
+    }
+
+    #[test]
+    fn a_song_of_the_list_plays_on_through_the_releases_that_match_the_filter() {
+        // Newest first: a single, an album, a single, an EP.
+        let albums = [release("s1", "single", 1), release("a1", "album", 3), release("s2", "single", 2), release("e1", "single", 5)];
+        let songs: HashMap<String, AlbumSongs> = [("s1", 1), ("a1", 3), ("s2", 2), ("e1", 4)].iter().map(|(id, n)| (id.to_string(), songs_of(id, *n))).collect();
+        let play = |disco, album: &str, track| match queue_from(&albums, disco, &songs, album, track) {
+            Queue::Ready(uris) => uris.iter().map(|u| u.trim_start_matches("spotify:track:").to_owned()).collect::<Vec<_>>(),
+            Queue::Waiting => panic!("everything is loaded"),
+        };
+        // The first song of the newest release plays through everything.
+        assert_eq!(play(Disco::All, "s1", 0), ["s10", "a10", "a11", "a12", "s20", "s21", "e10", "e11", "e12", "e13"]);
+        // From the middle of an album the rest of it, then the releases after it.
+        assert_eq!(play(Disco::All, "a1", 1), ["a11", "a12", "s20", "s21", "e10", "e11", "e12", "e13"]);
+        // The filter leaves releases out: singles only skips the album and the EP.
+        assert_eq!(play(Disco::Singles, "s1", 0), ["s10", "s20", "s21"]);
+        assert_eq!(play(Disco::Albums, "a1", 0), ["a10", "a11", "a12", "e10", "e11", "e12", "e13"]);
+    }
+
+    #[test]
+    fn playing_waits_for_the_releases_after_the_song_and_skips_the_ones_that_failed() {
+        let albums = [release("a", "album", 2), release("b", "album", 2), release("c", "album", 2)];
+        let mut songs: HashMap<String, AlbumSongs> = HashMap::new();
+        songs.insert("a".into(), songs_of("a", 2));
+        // "b" was not asked for yet, "c" is loading.
+        assert_eq!(queue_from(&albums, Disco::All, &songs, "a", 0), Queue::Waiting);
+        songs.insert("b".into(), AlbumSongs::Loading);
+        assert_eq!(queue_from(&albums, Disco::All, &songs, "a", 0), Queue::Waiting);
+        songs.insert("b".into(), AlbumSongs::Failed("429".into()));
+        songs.insert("c".into(), songs_of("c", 2));
+        assert_eq!(
+            queue_from(&albums, Disco::All, &songs, "a", 1),
+            Queue::Ready(vec!["spotify:track:a1".into(), "spotify:track:c0".into(), "spotify:track:c1".into()])
+        );
+        // A release before the song does not matter.
+        songs.remove("a");
+        assert_eq!(queue_from(&albums, Disco::All, &songs, "c", 0), Queue::Ready(vec!["spotify:track:c0".into(), "spotify:track:c1".into()]));
+    }
 
     #[test]
     fn a_release_line_has_year_and_kind() {

@@ -407,3 +407,43 @@ async fn a_copy_of_the_day_is_a_new_private_playlist_with_the_songs() {
     assert!(seen[0].starts_with("POST /me/playlists") && seen[0].contains("Release Radar 2026-12-03"));
     assert!(seen[1].starts_with("POST /playlists/copy1/items") && seen[1].contains("spotify:track:1"));
 }
+
+fn uris(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("spotify:track:t{i}")).collect()
+}
+
+#[tokio::test]
+async fn a_short_list_is_played_directly() {
+    use cr1tify::queue_playlist::play_many;
+    let (base, seen) = mock_server(vec![(204, "")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    play_many(&client, &uris(100)).await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].starts_with("PUT /me/player/play") && seen[0].contains("spotify:track:t99"));
+}
+
+#[tokio::test]
+async fn a_long_list_fills_the_queue_playlist_in_order() {
+    use cr1tify::queue_playlist::fill;
+    let (base, seen) = mock_server(vec![(200, "{}"), (200, "{}")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    let id = fill(&client, &uris(101), Some("old1")).await.unwrap();
+    assert_eq!(id, "old1");
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("PUT /playlists/old1/items") && seen[0].contains("spotify:track:t99") && !seen[0].contains("spotify:track:t100"));
+    assert!(seen[1].starts_with("POST /playlists/old1/items") && seen[1].contains("spotify:track:t100"));
+}
+
+#[tokio::test]
+async fn a_deleted_queue_playlist_is_made_again() {
+    use cr1tify::queue_playlist::fill;
+    let (base, seen) = mock_server(vec![(404, r#"{"error":{"status":404,"message":"Not found"}}"#), (200, r#"{"id":"new1","name":"Cr1TiFy queue (temporary)"}"#), (200, "{}")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    let id = fill(&client, &uris(3), Some("gone")).await.unwrap();
+    assert_eq!(id, "new1");
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("PUT /playlists/gone/items"));
+    assert!(seen[1].starts_with("POST /me/playlists") && seen[1].contains("Cr1TiFy queue (temporary)") && seen[1].contains("\"public\":false"));
+    assert!(seen[2].starts_with("PUT /playlists/new1/items") && seen[2].contains("spotify:track:t2"));
+}

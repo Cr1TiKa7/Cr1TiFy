@@ -26,6 +26,7 @@ pub mod spotify_site;
 pub mod stats;
 pub mod models;
 pub mod playlist_sort;
+pub mod queue_playlist;
 pub mod plugins;
 pub mod webplayer;
 pub mod tui;

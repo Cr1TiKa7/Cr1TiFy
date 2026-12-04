@@ -151,6 +151,20 @@ pub fn dispatch(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, action: Act
 /// The releases of the last weeks of the (up to 50) followed artists. One request per
 /// artist, one after the other, in the background.
 /// The releases of an artist, three pages of ten at most.
+/// All songs of an album, page by page (an album of more than 500 songs does not exist).
+async fn load_all_album_tracks(client: &Client, id: &str) -> crate::error::Result<Vec<Track>> {
+    let mut all = Vec::new();
+    for page in 0..10 {
+        let got = client.album_tracks(id, PAGE, page * PAGE).await?;
+        let more = got.next.is_some();
+        all.extend(got.items);
+        if !more {
+            break;
+        }
+    }
+    Ok(all)
+}
+
 async fn load_artist_albums(client: &Client, id: &str, name: &str) -> crate::error::Result<Vec<crate::models::Album>> {
     let mut all = Vec::new();
     for page in 0..3 {
@@ -353,6 +367,15 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
                     albums: albums.unwrap_or_default(),
                 },
             }));
+        }
+        Action::LoadAlbumTracks { id } => {
+            return Ok(Some(match load_all_album_tracks(client, &id).await {
+                Ok(tracks) => Msg::AlbumTracks { id, tracks },
+                Err(e) => Msg::AlbumTracksFailed { id, error: e.to_string() },
+            }));
+        }
+        Action::PlayMany(uris) => {
+            crate::queue_playlist::play_many(client, &uris).await?;
         }
         Action::LoadRadar => return Ok(Some(Msg::Radar(load_radar(client).await?))),
         Action::LoadStats => return Ok(Some(stats_message(load_stats(client).await))),

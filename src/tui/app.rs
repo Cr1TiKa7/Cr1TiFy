@@ -109,6 +109,11 @@ pub enum Action {
     LoadQueue,
     /// Loads the page of an artist: best known songs and releases.
     LoadArtist { id: String, name: String },
+    /// Loads all songs of one album, for the list of releases on the artist page.
+    LoadAlbumTracks { id: String },
+    /// Plays a long list of songs in this order: more than one request to Spotify can hold
+    /// goes through a private playlist of the user that is made once and used again.
+    PlayMany(Vec<String>),
     /// Looks up the newest releases of the followed artists.
     LoadRadar,
     /// Loads the listening statistics (top tracks and artists, recently played).
@@ -145,6 +150,7 @@ impl Action {
         matches!(
             self,
             Action::Play(_)
+                | Action::PlayMany(_)
                 | Action::Pause
                 | Action::Next
                 | Action::Previous
@@ -184,6 +190,9 @@ pub enum Msg {
     Queue(Queue),
     ArtistLoaded { id: String, tracks: Vec<Track>, albums: Vec<Album> },
     ArtistFailed { id: String, error: String },
+    /// The songs of one album of the artist page.
+    AlbumTracks { id: String, tracks: Vec<Track> },
+    AlbumTracksFailed { id: String, error: String },
     /// The newest releases of the followed artists, newest first.
     Radar(Vec<Album>),
     Stats(std::sync::Arc<Stats>),
@@ -224,6 +233,14 @@ pub struct ArtistView {
     pub albums: Vec<Album>,
     pub loading: bool,
     pub error: Option<String>,
+}
+
+/// The songs of one release of the artist page, as far as they are known.
+#[derive(Debug, Clone)]
+pub enum AlbumSongs {
+    Loading,
+    Ready(Vec<Track>),
+    Failed(String),
 }
 
 /// The ID in `spotify:artist:ID`.
@@ -343,6 +360,8 @@ pub struct App {
     pub rediscover: Option<std::sync::Arc<Vec<Track>>>,
     /// The artist page that is open, or was opened last.
     pub artist: Option<ArtistView>,
+    /// The songs of the releases of the artist page by album ID. Kept while the window lives.
+    pub album_songs: std::collections::HashMap<String, AlbumSongs>,
     pub search_input: String,
     /// The newest suggestions and the text they were asked for.
     pub suggestions: Option<(String, SearchResults)>,
@@ -400,6 +419,7 @@ impl App {
             mix_source: None,
             rediscover: None,
             artist: None,
+            album_songs: std::collections::HashMap::new(),
             search_input: String::new(),
             suggestions: None,
             search_editing: false,
@@ -1163,6 +1183,12 @@ impl App {
                     view.loading = false;
                     view.error = Some(error);
                 }
+            }
+            Msg::AlbumTracks { id, tracks } => {
+                self.album_songs.insert(id, AlbumSongs::Ready(tracks));
+            }
+            Msg::AlbumTracksFailed { id, error } => {
+                self.album_songs.insert(id, AlbumSongs::Failed(error));
             }
             Msg::StatsDenied => self.stats = StatsState::Denied,
             Msg::StatsFailed(e) => self.stats = StatsState::Failed(e),
