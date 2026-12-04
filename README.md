@@ -163,7 +163,7 @@ Songs, albums, playlists, artists and mixes have the same menu wherever they sho
 
 ### Visualizer
 
-Now Playing draws bars along the bottom that follow the sound of the built-in player. "Hide bars" switches them off (kept in `gui-visualizer.txt`); the player then stops measuring. Sound from another device has no spectrum, the bars sink then.
+Now Playing draws a spectrum along the bottom that follows the sound of the built-in player. The "Visualizer" button on that page opens a window with the choices: eight styles (bars, bars with falling peaks, blocks, mirrored bars, from the center, line, filled area, dots), the color (theme color, cover color, rainbow or an own color), the height, the strength, how slowly the bars fall and the gap between them, and a switch to hide it (the player then stops measuring). The choices are kept in `gui-visualizer-style.json` and `gui-visualizer.txt` in the config folder. Sound from another device has no spectrum, the bars sink then.
 
 ### Tray icon
 

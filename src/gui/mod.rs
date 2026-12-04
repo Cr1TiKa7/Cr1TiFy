@@ -630,6 +630,10 @@ struct GuiApp {
     /// The bars of the visualizer on the Now Playing page, and whether it is switched on.
     viz_levels: [f32; crate::webplayer::SPECTRUM_BINS],
     viz_on: bool,
+    viz_peaks: [f32; crate::webplayer::SPECTRUM_BINS],
+    viz_style: viz_view::Style,
+    /// The window with the choices for the visualizer is open.
+    viz_panel: bool,
     /// Closing the window hides it in the tray (the setting), whether it is hidden now,
     /// whether the program is really ending, and the tooltip the icon shows.
     keep_in_tray: bool,
@@ -827,6 +831,9 @@ impl GuiApp {
             notify_releases: release_radar::notify_enabled(),
             viz_levels: [0.0; crate::webplayer::SPECTRUM_BINS],
             viz_on: viz_view::load_on(),
+            viz_peaks: [0.0; crate::webplayer::SPECTRUM_BINS],
+            viz_style: if cfg!(test) { viz_view::Style::default() } else { viz_view::load_style() },
+            viz_panel: false,
             keep_in_tray: if cfg!(test) { true } else { tray::load_keep() },
             in_tray: false,
             site: site_view::Site::new(),
@@ -3538,6 +3545,14 @@ mod tests {
             frame(&mut gui, &ctx);
             frame(&mut gui, &ctx);
         }
+        // The window with the choices draws, and every style draws on the page.
+        gui.viz_panel = true;
+        for kind in viz_view::Kind::ALL {
+            gui.viz_style.kind = kind;
+            frame(&mut gui, &ctx);
+        }
+        gui.viz_style.tint = viz_view::Tint::Custom;
+        frame(&mut gui, &ctx);
         assert!(gui.viz_levels.iter().all(|l| *l == 0.0), "no sound, no bars");
     }
 

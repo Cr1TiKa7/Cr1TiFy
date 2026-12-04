@@ -119,11 +119,11 @@ impl GuiApp {
         let close = Rect::from_min_size(pos2(rect.right() - 16.0 - size.x, y), size);
         let full = Rect::from_min_size(pos2(close.left() - 8.0 - size.x, y), size);
         let viz = Rect::from_min_size(pos2(full.left() - 8.0 - size.x, y), size);
-        let label = if self.viz_on { "Hide bars" } else { "Show bars" };
-        if ui.put(viz, egui::Button::new(label)).on_hover_text("A visualizer of the sound, for the built-in player").clicked() {
-            self.viz_on = !self.viz_on;
-            viz_view::save_on(self.viz_on);
+        let label = if self.viz_panel { "Close options" } else { "Visualizer" };
+        if ui.put(viz, egui::Button::new(label)).on_hover_text("Style and colors of the visualizer, for the built-in player").clicked() {
+            self.viz_panel = !self.viz_panel;
         }
+        self.draw_viz_panel(ui.ctx());
         let label = if self.now_fullscreen { "Exit fullscreen" } else { "Fullscreen" };
         if ui.put(full, egui::Button::new(label)).clicked() {
             self.set_now_fullscreen(!self.now_fullscreen);
