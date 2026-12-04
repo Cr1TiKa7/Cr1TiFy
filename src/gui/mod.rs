@@ -12,6 +12,7 @@ mod artist_view;
 mod audio_name;
 mod cover_colors;
 mod dedup_view;
+mod smart_view;
 mod eq_view;
 mod home_layout;
 mod history_view;
@@ -68,6 +69,7 @@ use crate::release_radar;
 use icons::Icon;
 use update_view::{UpdateMsg, UpdateState};
 use dedup_view::{Dedup, DedupAnswer};
+use smart_view::{SmartAnswer, SmartPreview};
 use menu_view::{Intent, Subject};
 use palette_view::Palette;
 use plugin_view::Plugins;
@@ -723,9 +725,19 @@ struct GuiApp {
     history_tracker: crate::history::Tracker,
     history_tick: Instant,
     history_range: usize,
+    /// The daily listening goal in minutes (0 is none), and what is known about today: the
+    /// day, the plays noted when it was counted and their listening time.
+    goal_minutes: u32,
+    goal_today: Option<(i64, usize, u64)>,
+    /// The day the goal was announced for, and whether the goal was looked at before at all
+    /// (a goal that is reached when the window starts is not announced).
+    goal_notified: Option<i64>,
+    goal_seen: bool,
     /// The year of the "Year" page (the newest one when none is picked), and its review.
     year_pick: Option<i64>,
     year_cache: Option<((i64, usize), std::sync::Arc<crate::history::YearReview>)>,
+    /// What the history says about the artist page that is open: (artist ID, plays noted).
+    artist_cache: Option<((String, usize), std::sync::Arc<crate::history::ArtistSummary>)>,
     /// The search field of the title bar and its suggestions.
     search: SearchBox,
     stats_page: StatsPage,
@@ -743,6 +755,18 @@ struct GuiApp {
     lyrics_base: String,
     /// The duplicate finder window of a playlist and the answers of its background jobs.
     dedup: Option<Dedup>,
+    /// The smart playlists: the rules, the window, the one that is picked, the refreshes under
+    /// way with what they said, and the answers.
+    smart: crate::smart::Store,
+    show_smart: bool,
+    smart_sel: Option<String>,
+    smart_delete: bool,
+    smart_busy: std::collections::HashSet<String>,
+    smart_notes: std::collections::HashMap<String, String>,
+    smart_preview: Option<SmartPreview>,
+    smart_auto_done: bool,
+    smart_tx: mpsc::UnboundedSender<SmartAnswer>,
+    smart_rx: mpsc::UnboundedReceiver<SmartAnswer>,
     /// The release whose notes the "What's new" window shows.
     changelog: Option<crate::updater::Release>,
     dedup_tx: mpsc::UnboundedSender<DedupAnswer>,
@@ -787,6 +811,7 @@ impl GuiApp {
         }
         let (lyrics_tx, lyrics_rx) = mpsc::unbounded_channel();
         let (dedup_tx, dedup_rx) = mpsc::unbounded_channel();
+        let (smart_tx, smart_rx) = mpsc::unbounded_channel();
         let (import_tx, import_rx) = mpsc::unbounded_channel();
         let (update_tx, update_rx) = mpsc::unbounded_channel();
         let eq_dir = if cfg!(test) { None } else { crate::equalizer::config_dir() };
@@ -882,8 +907,13 @@ impl GuiApp {
             history_tracker: crate::history::Tracker::default(),
             history_tick: Instant::now(),
             history_range: 1,
+            goal_minutes: history_view::load_goal(),
+            goal_today: None,
+            goal_notified: None,
+            goal_seen: false,
             year_pick: None,
             year_cache: None,
+            artist_cache: None,
             search: SearchBox::default(),
             stats_page: StatsPage::Overview,
             stats_range: crate::stats::Range::Months6,
@@ -896,6 +926,16 @@ impl GuiApp {
             lyrics_rx,
             lyrics_base: crate::lyrics::DEFAULT_BASE_URL.into(),
             dedup: None,
+            smart: if cfg!(test) { crate::smart::Store::default() } else { crate::smart::Store::load() },
+            show_smart: false,
+            smart_sel: None,
+            smart_delete: false,
+            smart_busy: std::collections::HashSet::new(),
+            smart_notes: std::collections::HashMap::new(),
+            smart_preview: None,
+            smart_auto_done: false,
+            smart_tx,
+            smart_rx,
             changelog: None,
             dedup_tx,
             dedup_rx,
@@ -1245,6 +1285,8 @@ impl GuiApp {
         self.pump_updates();
         self.collect_lyrics();
         self.collect_dedup();
+        self.collect_smart();
+        self.smart_auto();
         self.collect_theme_import();
         self.pump_plugins();
         self.flush_eq();
@@ -1314,6 +1356,7 @@ impl GuiApp {
         }
         self.draw_picker(&ctx);
         self.draw_dedup(&ctx);
+        self.draw_smart(&ctx);
         self.draw_site(&ctx);
         self.draw_changelog(&ctx);
         self.draw_quick(&ctx);
@@ -3434,7 +3477,7 @@ mod tests {
         assert_eq!(gui.toast_alpha(late + Duration::from_secs(3)), Some(0.0));
     }
 
-    fn gui() -> GuiApp {
+    pub(super) fn gui() -> GuiApp {
         // Nothing listens on port 1: background requests fail, the window must still work.
         let session = crate::Session {
             client_id: "cid".into(),
@@ -3452,7 +3495,7 @@ mod tests {
         gui
     }
 
-    fn frame(gui: &mut GuiApp, ctx: &egui::Context) {
+    pub(super) fn frame(gui: &mut GuiApp, ctx: &egui::Context) {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))),
             ..Default::default()
@@ -3512,6 +3555,27 @@ mod tests {
         gui.show_artist = true;
         gui.app.open_artist(&artist, None);
         gui.app.apply(Msg::ArtistLoaded { id: "ar".into(), tracks: vec![track("p1")], albums: vec![album("x1", "single", 1), album("x2", "album", 3), album("x3", "album", 2), album("x4", "album", 2)] });
+    }
+
+    #[tokio::test]
+    async fn the_artist_page_shows_your_own_numbers_only_when_you_played_the_artist() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        sample_artist_with_releases(&mut gui);
+        frame(&mut gui, &ctx);
+        assert_eq!(gui.artist_cache.as_ref().map(|c| c.1.plays), Some(0), "nothing noted yet");
+
+        let play = |ts: u64, uri: &str| crate::history::Entry { ts, uri: uri.into(), name: uri.into(), artists: vec!["band".into()], album: String::new(), duration_ms: 200_000, listened_ms: 120_000, image: None };
+        gui.history = vec![play(1_000_000, "spotify:track:a"), play(2_000_000, "spotify:track:a"), play(3_000_000, "spotify:track:b")];
+        frame(&mut gui, &ctx);
+        let cached = gui.artist_cache.as_ref().unwrap();
+        assert_eq!((cached.1.plays, cached.1.tracks[0].uri.as_str()), (3, "spotify:track:a"), "found by name, any case");
+
+        // A new play is counted, the same history is not worked out twice.
+        gui.history.push(play(4_000_000, "spotify:track:c"));
+        frame(&mut gui, &ctx);
+        assert_eq!(gui.artist_cache.as_ref().map(|c| c.1.plays), Some(4));
     }
 
     #[tokio::test]

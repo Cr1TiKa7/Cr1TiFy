@@ -84,6 +84,11 @@ impl Tracker {
         finished
     }
 
+    /// How long the song that plays now has been listened to, before it counts as a play.
+    pub fn in_progress_ms(&self) -> u64 {
+        self.current.as_ref().map_or(0, |c| c.listened_ms)
+    }
+
     /// Ends the current play, for example when the window closes.
     pub fn finish(&mut self, now_secs: u64) -> Option<Entry> {
         let c = self.current.take()?;
@@ -392,6 +397,93 @@ pub fn year_review(entries: &[Entry], year: i64, offset: i64, limit: usize) -> Y
 }
 
 /// "3 h 20 min", "45 min", "less than a minute".
+/// How the listening goal of a day is going.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GoalStats {
+    /// Listening time of today, with the song that plays now.
+    pub today_ms: u64,
+    pub met_today: bool,
+    /// Days in a row that reached the goal, up to today if today did, else up to yesterday.
+    pub streak: u32,
+    /// The longest run of such days in the whole history.
+    pub best: u32,
+    /// The last 14 days, oldest first: the day number and the listening time.
+    pub days: Vec<(i64, u64)>,
+}
+
+/// The goal is `goal_ms` of listening per local day (0 means no goal). `extra_ms` is what the
+/// song that plays now has been heard so far, which no entry holds yet.
+pub fn goal_stats(entries: &[Entry], now: u64, offset: i64, goal_ms: u64, extra_ms: u64) -> GoalStats {
+    let today = local_day(now, offset);
+    let mut per_day: HashMap<i64, u64> = HashMap::new();
+    for e in entries {
+        *per_day.entry(local_day(e.ts, offset)).or_default() += e.listened_ms;
+    }
+    *per_day.entry(today).or_default() += extra_ms;
+    let mut stats = GoalStats {
+        today_ms: per_day.get(&today).copied().unwrap_or(0),
+        days: (today - 13..=today).map(|d| (d, per_day.get(&d).copied().unwrap_or(0))).collect(),
+        ..GoalStats::default()
+    };
+    if goal_ms == 0 {
+        return stats;
+    }
+    let met = |day: i64| per_day.get(&day).is_some_and(|ms| *ms >= goal_ms);
+    stats.met_today = met(today);
+    let mut day = if stats.met_today { today } else { today - 1 };
+    while met(day) {
+        stats.streak += 1;
+        day -= 1;
+    }
+    let mut met_days: Vec<i64> = per_day.keys().copied().filter(|d| met(*d)).collect();
+    met_days.sort_unstable();
+    let mut run = 0u32;
+    let mut previous = None;
+    for d in met_days {
+        run = if previous == Some(d - 1) { run + 1 } else { 1 };
+        stats.best = stats.best.max(run);
+        previous = Some(d);
+    }
+    stats
+}
+
+/// What the history knows about one artist.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArtistSummary {
+    pub plays: usize,
+    pub listened_ms: u64,
+    /// When the oldest and the newest play of the artist ended.
+    pub first: Option<u64>,
+    pub last: Option<u64>,
+    /// The most played songs, each with its number of plays.
+    pub tracks: Vec<Top>,
+}
+
+/// The listening to one artist. The history keeps names only, so the artist is found by name
+/// (trimmed, case ignored); a song with several artists counts for each of them.
+pub fn artist_summary(entries: &[Entry], name: &str, limit: usize) -> ArtistSummary {
+    let name = name.trim().to_lowercase();
+    let mut summary = ArtistSummary::default();
+    if name.is_empty() {
+        return summary;
+    }
+    let mut tracks: HashMap<&str, Top> = HashMap::new();
+    for e in entries.iter().filter(|e| e.artists.iter().any(|a| a.trim().to_lowercase() == name)) {
+        summary.plays += 1;
+        summary.listened_ms += e.listened_ms;
+        summary.first = Some(summary.first.map_or(e.ts, |f| f.min(e.ts)));
+        summary.last = Some(summary.last.map_or(e.ts, |l| l.max(e.ts)));
+        let t = tracks.entry(&e.uri).or_insert_with(|| Top { name: e.name.clone(), detail: e.artists.join(", "), uri: e.uri.clone(), plays: 0, listened_ms: 0 });
+        t.plays += 1;
+        t.listened_ms += e.listened_ms;
+    }
+    let mut list: Vec<Top> = tracks.into_values().collect();
+    list.sort_by(|a, b| b.plays.cmp(&a.plays).then(b.listened_ms.cmp(&a.listened_ms)).then_with(|| a.name.cmp(&b.name)));
+    list.truncate(limit);
+    summary.tracks = list;
+    summary
+}
+
 pub fn format_listening(ms: u64) -> String {
     let minutes = ms / 60_000;
     match (minutes / 60, minutes % 60) {
@@ -423,6 +515,74 @@ mod tests {
     fn at(year: i64, month: i64, day: i64) -> u64 {
         // days_from_civil lives in release_radar, but history has its own inverse: search for it.
         (0..40_000i64).find(|d| civil_from_days(*d) == (year, month as u32, day as u32)).unwrap() as u64 * 86_400 + 43_200
+    }
+
+    #[test]
+    fn a_goal_counts_the_days_that_reached_it_and_the_song_that_plays_now() {
+        let min = 60_000u64;
+        // 2026-12-05 10:00 is "now"; days 0 to 3 back: 40, 10, 35, 50 minutes, goal 30.
+        let now = at(2026, 12, 5) - 2 * 3600;
+        let day = |back: u64, mins: u64| play(now - back * 86_400, "a", "x", mins * min);
+        let entries = vec![day(0, 10), day(0, 15), day(1, 40), day(2, 10), day(3, 35), day(4, 50)];
+        let g = goal_stats(&entries, now, 0, 30 * min, 0);
+        assert_eq!(g.today_ms, 25 * min);
+        assert!(!g.met_today);
+        assert_eq!(g.streak, 1, "today does not break the streak before it is over, yesterday counts");
+        assert_eq!(g.best, 2, "three and four days back are a run of two, yesterday is alone");
+        assert_eq!(g.days.len(), 14);
+        // Five more minutes of the song that plays reach the goal today.
+        let g = goal_stats(&entries, now, 0, 30 * min, 5 * min);
+        assert!(g.met_today);
+        assert_eq!((g.today_ms, g.streak, g.best), (30 * min, 2, 2));
+        // No goal: nothing to count, the time is still there.
+        let g = goal_stats(&entries, now, 0, 0, 0);
+        assert_eq!((g.streak, g.best, g.today_ms), (0, 0, 25 * min));
+    }
+
+    #[test]
+    fn the_goal_day_ends_at_local_midnight() {
+        let min = 60_000u64;
+        // 23:50 and 00:10 UTC: two days in UTC, one day in the local time of UTC+2.
+        let midnight = at(2026, 12, 5) - 12 * 3600;
+        let entries = vec![play(midnight - 600, "a", "x", 20 * min), play(midnight + 600, "b", "x", 20 * min)];
+        let utc = goal_stats(&entries, midnight + 3600, 0, 30 * min, 0);
+        assert_eq!(utc.today_ms, 20 * min, "UTC: the first play belongs to yesterday");
+        // UTC+2: both plays are on the same local day.
+        let plus2 = goal_stats(&entries, midnight + 3600, 7200, 30 * min, 0);
+        assert_eq!(plus2.today_ms, 40 * min);
+        assert!(plus2.met_today);
+    }
+
+    #[test]
+    fn the_song_that_plays_counts_while_it_is_heard() {
+        let track: crate::models::Track = serde_json::from_value(serde_json::json!({ "name": "S", "uri": "spotify:track:s", "duration_ms": 200_000 })).unwrap();
+        let mut tracker = Tracker::default();
+        assert_eq!(tracker.in_progress_ms(), 0);
+        tracker.observe(0, Some(&track), true);
+        tracker.observe(5_000, Some(&track), true);
+        tracker.observe(10_000, Some(&track), true);
+        assert_eq!(tracker.in_progress_ms(), 10_000);
+        tracker.observe(20_000, None, false);
+        assert_eq!(tracker.in_progress_ms(), 0);
+    }
+
+    #[test]
+    fn the_numbers_of_an_artist_come_from_the_plays_with_that_name() {
+        let with = |ts, uri: &str, artists: &[&str], ms| Entry { artists: artists.iter().map(|a| a.to_string()).collect(), ..play(ts, uri, "", ms) };
+        let entries = vec![
+            with(100, "s1", &["Band A"], 60_000),
+            with(200, "s1", &["band a "], 60_000),
+            with(300, "s2", &["Other", "Band A"], 90_000),
+            with(400, "s3", &["Other"], 90_000),
+            with(500, "s2", &["Band A"], 30_000),
+            with(600, "s2", &["Band A"], 30_000),
+        ];
+        let s = artist_summary(&entries, " BAND a", 2);
+        assert_eq!((s.plays, s.listened_ms), (5, 270_000));
+        assert_eq!((s.first, s.last), (Some(100), Some(600)));
+        assert_eq!(s.tracks.iter().map(|t| (t.uri.as_str(), t.plays)).collect::<Vec<_>>(), [("s2", 3), ("s1", 2)]);
+        assert_eq!(artist_summary(&entries, "Nobody", 3), ArtistSummary::default());
+        assert_eq!(artist_summary(&entries, "  ", 3).plays, 0);
     }
 
     #[test]

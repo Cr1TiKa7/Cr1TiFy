@@ -52,6 +52,14 @@ pub async fn play_many(client: &Client, uris: &[String]) -> Result<()> {
 /// Puts the songs into the playlist of the queue (`known`, if there is one); a playlist the
 /// user deleted is made again. Returns the ID of the playlist.
 pub async fn fill(client: &Client, uris: &[String], known: Option<&str>) -> Result<String> {
+    fill_as(client, NAME, DESCRIPTION, uris, known).await
+}
+
+/// The same for any private playlist this app made: `known` is its ID, if it made one before.
+/// Only that playlist is ever written, and only tracks of Spotify go into it.
+pub async fn fill_as(client: &Client, name: &str, description: &str, uris: &[String], known: Option<&str>) -> Result<String> {
+    let uris: Vec<String> = uris.iter().filter(|u| u.starts_with("spotify:track:")).cloned().collect();
+    let uris = &uris[..];
     if let Some(id) = known {
         match client.playlist_replace(id, uris).await {
             Ok(()) => return Ok(id.to_owned()),
@@ -59,7 +67,7 @@ pub async fn fill(client: &Client, uris: &[String], known: Option<&str>) -> Resu
             Err(e) => return Err(e),
         }
     }
-    let list = client.create_playlist(NAME, false, Some(DESCRIPTION)).await?;
+    let list = client.create_playlist(name, false, Some(description)).await?;
     let id = list.id.ok_or_else(|| Error::Auth("Spotify gave no id for the new playlist".into()))?;
     client.playlist_replace(&id, uris).await?;
     Ok(id)

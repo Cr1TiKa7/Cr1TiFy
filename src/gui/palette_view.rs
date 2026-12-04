@@ -35,6 +35,7 @@ pub(super) enum Cmd {
     Theme(usize),
     CoverColors,
     FindDuplicates,
+    SmartPlaylists,
     CheckUpdates,
     /// Opens the window that imports a theme from a link.
     ImportTheme,
@@ -139,6 +140,7 @@ impl GuiApp {
         add(Cmd::VolumeDown, "Volume down");
         add(Cmd::Like, "Like or unlike the playing song");
         add(Cmd::CoverColors, if self.cover_colors_on { "Colors from the cover: turn off" } else { "Colors from the cover: turn on" });
+        add(Cmd::SmartPlaylists, "Smart playlists...");
         add(Cmd::CheckUpdates, "Check for updates");
         add(Cmd::ImportTheme, "Import a theme from a link...");
         add(Cmd::LogOut, "Log out");
@@ -232,6 +234,7 @@ impl GuiApp {
                     self.start_dedup(&view.uri, &view.name);
                 }
             }
+            Cmd::SmartPlaylists => self.show_smart = true,
             Cmd::CheckUpdates => self.start_update_check(true),
             Cmd::ImportTheme => self.open_theme_import(),
             Cmd::ImportThemeFrom(url) => self.start_theme_import(&url),

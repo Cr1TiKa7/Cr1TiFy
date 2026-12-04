@@ -447,3 +447,27 @@ async fn a_deleted_queue_playlist_is_made_again() {
     assert!(seen[1].starts_with("POST /me/playlists") && seen[1].contains("Cr1TiFy queue (temporary)") && seen[1].contains("\"public\":false"));
     assert!(seen[2].starts_with("PUT /playlists/new1/items") && seen[2].contains("spotify:track:t2"));
 }
+
+#[tokio::test]
+async fn a_smart_playlist_is_made_once_named_after_its_rule_and_only_gets_tracks() {
+    use cr1tify::smart::{Rule, refresh};
+    let (base, seen) = mock_server(vec![(200, r#"{"id":"smart1","name":"x"}"#), (200, "{}")]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    let rule = Rule::new("r1".into(), "Band favorites".into());
+    let uris = vec!["spotify:track:t1".to_owned(), "spotify:episode:e1".to_owned(), "spotify:track:t2".to_owned()];
+    assert_eq!(refresh(&client, &rule, &uris).await.unwrap(), "smart1");
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("POST /me/playlists") && seen[0].contains("Band favorites (Cr1TiFy)") && seen[0].contains("\"public\":false"));
+    assert!(seen[1].starts_with("PUT /playlists/smart1/items") && seen[1].contains("spotify:track:t2") && !seen[1].contains("episode"));
+}
+
+#[tokio::test]
+async fn a_smart_playlist_with_no_songs_writes_nothing() {
+    use cr1tify::smart::{Rule, refresh};
+    let (base, seen) = mock_server(vec![]).await;
+    let client = Client::new(session(3600), None).with_base_urls(base.clone(), format!("{base}/token"));
+    let mut rule = Rule::new("r1".into(), "Empty".into());
+    rule.playlist = Some("mine".into());
+    assert!(refresh(&client, &rule, &[]).await.is_err());
+    assert!(seen.lock().unwrap().is_empty(), "the playlist is not wiped");
+}

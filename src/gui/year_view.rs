@@ -61,7 +61,7 @@ impl GuiApp {
             ui.label(rich("Month by month", 20.0, title));
             ui.add_space(6.0);
             let columns: Vec<(String, u64)> = MONTHS.iter().zip(review.months).map(|(m, ms)| ((*m).to_owned(), ms)).collect();
-            history_view::column_chart(ui, &columns, accent, muted);
+            history_view::column_chart(ui, &columns, accent, muted, None);
             ui.add_space(18.0);
             let half = ((ui.available_width() - 24.0) / 2.0).max(240.0);
             ui.horizontal_top(|ui| {

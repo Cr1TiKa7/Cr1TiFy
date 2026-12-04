@@ -6,6 +6,7 @@ use super::*;
 use crate::models::{Artist, Track};
 use crate::queue_playlist::DIRECT_LIMIT;
 use crate::tui::app::{AlbumSongs, artist_id};
+use crate::history;
 use std::collections::HashMap;
 
 /// How many songs the "Popular" list shows.
@@ -168,6 +169,10 @@ impl GuiApp {
                 } else if let Some(error) = &view.error {
                     ui.label(rich(format!("Could not load this artist: {error}"), 14.0, Color32::from_rgb(255, 107, 107)));
                 }
+                let mine = self.artist_numbers(&view);
+                if mine.plays > 0 {
+                    self.draw_artist_numbers(ui, &mine, &mut actions);
+                }
                 if !view.tracks.is_empty() {
                     ui.label(rich("Popular", 22.0, title));
                     ui.add_space(6.0);
@@ -238,6 +243,55 @@ impl GuiApp {
         if let Some((id, name, uri, image)) = open_album {
             self.open_album_by_uri(id, name, uri, image);
         }
+    }
+
+    /// The history of the artist, worked out again only when a play was noted or the page
+    /// changed.
+    fn artist_numbers(&mut self, view: &crate::tui::app::ArtistView) -> std::sync::Arc<history::ArtistSummary> {
+        let key = (view.id.clone(), self.history.len());
+        if let Some((k, summary)) = &self.artist_cache
+            && *k == key
+        {
+            return summary.clone();
+        }
+        let summary = std::sync::Arc::new(history::artist_summary(&self.history, &view.name, 3));
+        self.artist_cache = Some((key, summary.clone()));
+        summary
+    }
+
+    /// "Your listening": plays, time and since when, and the songs of the artist you played
+    /// most. Only for artists you have played.
+    fn draw_artist_numbers(&mut self, ui: &mut egui::Ui, mine: &history::ArtistSummary, actions: &mut Vec<Action>) {
+        let th = self.theme.clone();
+        let title = th.color(&["title"], Color32::WHITE);
+        let muted = th.color(&["muted"], Color32::GRAY);
+        let offset = history::local_offset_secs();
+        ui.label(rich("Your listening", 22.0, title));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            stat_tile(ui, &mine.plays.to_string(), if mine.plays == 1 { "Play" } else { "Plays" }, title, muted);
+            stat_tile(ui, &history::format_listening(mine.listened_ms), "Listening time", title, muted);
+            let date = |ts: u64| {
+                let (y, m, d) = history::civil_from_days(history::local_day(ts, offset));
+                format!("{d:02}.{m:02}.{y}")
+            };
+            if let Some(first) = mine.first {
+                stat_tile(ui, &date(first), "First heard", title, muted);
+            }
+            if let Some(last) = mine.last {
+                stat_tile(ui, &date(last), "Last heard", title, muted);
+            }
+        });
+        ui.add_space(8.0);
+        for (i, top) in mine.tracks.iter().enumerate() {
+            let sub = format!("{}  \u{b7}  {}", top.detail, if top.plays == 1 { "1 play".to_owned() } else { format!("{} plays", top.plays) });
+            if self.stat_row(ui, ("amine", i), i + 1, None, &top.name, &sub, false, Subject::from_uri(&top.uri, &top.name, None)) {
+                let uris = mine.tracks.iter().skip(i).map(|t| t.uri.clone()).collect();
+                actions.push(Action::Play(PlayTarget::Uris(uris)));
+            }
+        }
+        ui.add_space(20.0);
     }
 
     /// Plays the song that was started in the list as soon as the releases after it are

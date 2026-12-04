@@ -201,6 +201,26 @@ The new releases of the home page are asked for once a day only (the answer is k
 
 The window keeps its own history of what it played (`history-<account id>.jsonl` in `%APPDATA%\cr1tify`, one file per account, never uploaded). A song counts after half its length or 30 seconds, whichever is shorter. Stats has a History page with the last 7 or 30 days or everything: time listened, songs, the days of the last two weeks, the hour of the day you listen most, a grid of weekday against hour ("Time of week") and your most played songs and artists. "Your year" makes a review of a calendar year from it: time listened, days with music, the longest streak, your biggest day, a column per month, new artists (once the history is older than that year) and the songs and artists of the year. Spotify's own numbers on the Overview page only look at 4 weeks to all time, this history is exact and starts on the day you update.
 
+#### Daily listening goal
+
+The History page has a "Daily goal": set a number of minutes per day (the field takes 5 to 1000, "Turn off" removes the goal, the goal is kept in `gui-goal.txt`). A bar shows today's listening time, the song that plays now counts while it is heard. Under it are the goal streak (days in a row that reached the goal, today counts once it is reached, otherwise the streak runs up to yesterday), the best streak of the whole history, and the last 14 days as columns with a goal line, the days below it dimmer. The day ends at local midnight. When the goal is reached the window says so once ("Daily goal reached"); a goal that is already reached when the window starts is not announced again.
+
+#### Your numbers on the artist page
+
+When you have played an artist, the artist page has a "Your listening" part above the popular songs: plays, listening time, first and last time heard and the three songs of that artist you played most (click to play). The history only keeps artist names, so the artist is found by name (case ignored); two artists with the same name are counted together.
+
+### Smart playlists
+
+"Smart playlists..." in the command palette (`Ctrl+Shift+P`) opens the window with the rules. A rule fills a private playlist of yours from the listening history (see above), so it only knows songs you have played with this window:
+
+- Artist contains: part of a name, case ignored (empty takes every artist).
+- Played at least N times in the last D days (0 is no limit; with a number of days, songs without a play in that time are left out).
+- Not played for D days: the last play is at least that long ago, whatever the other window.
+- Order: most played, longest unplayed or random (a new order every day, the same all day), at most 1 to 200 songs.
+- "Update once a day while Cr1TiFy is open" refreshes it when the window starts after the login, at most once per day. Otherwise it only runs on "Make the playlist" / "Update the playlist now".
+
+The window shows how many songs match now. The playlist is named `<name> (Cr1TiFy)`, private, made the first time and filled again each time (made again when you deleted it); only that one playlist is ever written, only with songs (no episodes or local files), and when no song matches it is not touched. "Delete rule" asks again and leaves the playlist in your library. The rules are in `smart-playlists.json` in the config folder. Liked Songs are not a source (reading the whole library takes many requests, and Spotify limits this app hard).
+
 ### Duplicates in a playlist
 
 "Find duplicates" in the header of a playlist reads it and lists the songs it has more than once. Exact copies (same track) can be removed with one click, the first copy of each stays where it is. Spotify's API removes a track by its URI, which takes out every copy, so the window removes them and puts one back at the right place. The same song from different releases (the single, the album, a remaster) is only listed, which one to keep is up to you. The same works from the command line with `playlist-duplicates`.
