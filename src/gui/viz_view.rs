@@ -82,11 +82,16 @@ pub(super) struct Style {
     pub fall: f32,
     /// The empty part of the space of one bar.
     pub gap: f32,
+    /// How many bars there are (the measured spectrum is stretched or squeezed to it).
+    pub bars: usize,
 }
+
+/// The fewest and the most bars.
+pub(super) const BARS: std::ops::RangeInclusive<usize> = 12..=96;
 
 impl Default for Style {
     fn default() -> Self {
-        Self { kind: Kind::Bars, tint: Tint::Accent, custom: [29, 185, 84], height: 0.24, opacity: 0.5, fall: 0.82, gap: 0.36 }
+        Self { kind: Kind::Bars, tint: Tint::Accent, custom: [29, 185, 84], height: 0.24, opacity: 0.5, fall: 0.82, gap: 0.36, bars: SPECTRUM_BINS }
     }
 }
 
@@ -98,6 +103,7 @@ impl Style {
         self.opacity = fix(self.opacity, 0.1, 1.0, 0.5);
         self.fall = fix(self.fall, 0.5, 0.95, 0.82);
         self.gap = fix(self.gap, 0.0, 0.7, 0.36);
+        self.bars = self.bars.clamp(*BARS.start(), *BARS.end());
         self
     }
 }
@@ -143,9 +149,28 @@ pub(super) fn hold_peaks(peaks: &mut [f32; SPECTRUM_BINS], levels: &[f32; SPECTR
     }
 }
 
-/// The bin that the `k`th bar shows when the highs go to both sides.
-fn center_bin(k: usize) -> usize {
-    (2 * k as i32 - (SPECTRUM_BINS as i32 - 1)).unsigned_abs() as usize / 2
+/// The bar of `n` that the `k`th place shows when the highs go to both sides.
+fn center_bin(k: usize, n: usize) -> usize {
+    (2 * k as i32 - (n as i32 - 1)).unsigned_abs() as usize / 2
+}
+
+/// The spectrum as `n` bars: with fewer bars than measured ones, the neighbors are averaged,
+/// with more, the bars in between are interpolated.
+pub(super) fn resample(bins: &[f32; SPECTRUM_BINS], n: usize) -> Vec<f32> {
+    let m = SPECTRUM_BINS;
+    (0..n)
+        .map(|i| {
+            if n >= m {
+                let pos = ((i as f32 + 0.5) / n as f32 * m as f32 - 0.5).clamp(0.0, (m - 1) as f32);
+                let (lo, t) = (pos.floor() as usize, pos.fract());
+                let hi = (lo + 1).min(m - 1);
+                bins[lo] * (1.0 - t) + bins[hi] * t
+            } else {
+                let (lo, hi) = (i * m / n, ((i + 1) * m / n).max(i * m / n + 1));
+                bins[lo..hi].iter().sum::<f32>() / (hi - lo) as f32
+            }
+        })
+        .collect()
 }
 
 /// A color from the hue (0 to 1) at full strength.
@@ -167,7 +192,7 @@ fn hue(h: f32) -> Color32 {
 
 /// The color of bar `i` at `level`: louder is stronger.
 fn color_at(style: &Style, base: Color32, i: usize, level: f32) -> Color32 {
-    let c = if style.tint == Tint::Rainbow { hue(i as f32 / SPECTRUM_BINS as f32 * 0.85) } else { base };
+    let c = if style.tint == Tint::Rainbow { hue(i as f32 / style.bars.max(1) as f32 * 0.85) } else { base };
     c.gamma_multiply((style.opacity * (0.4 + 0.6 * level)).clamp(0.0, 1.0))
 }
 
@@ -178,15 +203,17 @@ fn curved(level: f32, height: f32) -> f32 {
 
 /// Draws the spectrum along the bottom of `rect`.
 pub(super) fn paint(painter: &egui::Painter, style: &Style, levels: &[f32; SPECTRUM_BINS], peaks: &[f32; SPECTRUM_BINS], rect: Rect, base: Color32) {
+    let n = style.bars.clamp(*BARS.start(), *BARS.end());
+    let (levels, peaks) = (resample(levels, n), resample(peaks, n));
     let height = (rect.height() * style.height).max(8.0);
-    let slot = rect.width() / SPECTRUM_BINS as f32;
+    let slot = rect.width() / n as f32;
     let width = (slot * (1.0 - style.gap)).max(1.0);
     let x_of = |k: usize| rect.left() + slot * k as f32 + (slot - width) / 2.0;
     let bottom = rect.bottom();
     match style.kind {
         Kind::Bars | Kind::Peaks | Kind::Center => {
-            for k in 0..SPECTRUM_BINS {
-                let bin = if style.kind == Kind::Center { center_bin(k) } else { k };
+            for k in 0..n {
+                let bin = if style.kind == Kind::Center { center_bin(k, n) } else { k };
                 let level = levels[bin];
                 let h = curved(level, height).max(2.0);
                 let x = x_of(k);
@@ -222,7 +249,7 @@ pub(super) fn paint(painter: &egui::Painter, style: &Style, levels: &[f32; SPECT
             let point = |k: usize| pos2(rect.left() + slot * (k as f32 + 0.5), bottom - curved(levels[k], height).max(2.0));
             if style.kind == Kind::Area {
                 let mut mesh = egui::epaint::Mesh::default();
-                for k in 0..SPECTRUM_BINS - 1 {
+                for k in 0..n - 1 {
                     let (a, b) = (point(k), point(k + 1));
                     let top_a = color_at(style, base, k, levels[k]);
                     let top_b = color_at(style, base, k + 1, levels[k + 1]);
@@ -236,7 +263,7 @@ pub(super) fn paint(painter: &egui::Painter, style: &Style, levels: &[f32; SPECT
                 }
                 painter.add(egui::Shape::mesh(mesh));
             }
-            for k in 0..SPECTRUM_BINS - 1 {
+            for k in 0..n - 1 {
                 let level = (levels[k] + levels[k + 1]) / 2.0;
                 let color = color_at(style, base, k, level.max(0.5)).gamma_multiply(1.6);
                 painter.line_segment([point(k), point(k + 1)], Stroke::new(2.5, color));
@@ -348,6 +375,9 @@ impl GuiApp {
                         ui.label("Fall");
                         ui.add(egui::Slider::new(&mut style.fall, 0.5..=0.95).show_value(false)).on_hover_text("Quick on the left, lazy on the right");
                         ui.end_row();
+                        ui.label("Bars");
+                        ui.add(egui::Slider::new(&mut style.bars, BARS).integer());
+                        ui.end_row();
                         ui.label("Gap");
                         ui.add(egui::Slider::new(&mut style.gap, 0.0..=0.7).show_value(false));
                         ui.end_row();
@@ -412,25 +442,45 @@ mod tests {
 
     #[test]
     fn the_center_layout_puts_the_bass_in_the_middle_and_is_symmetric() {
-        assert_eq!(center_bin(SPECTRUM_BINS / 2 - 1), 0);
-        assert_eq!(center_bin(SPECTRUM_BINS / 2), 0);
-        assert_eq!(center_bin(0), SPECTRUM_BINS / 2 - 1);
-        assert_eq!(center_bin(SPECTRUM_BINS - 1), SPECTRUM_BINS / 2 - 1);
-        for k in 0..SPECTRUM_BINS {
-            assert_eq!(center_bin(k), center_bin(SPECTRUM_BINS - 1 - k));
+        for n in [12, 48, 95, 96] {
+            assert_eq!(center_bin(n / 2, n), 0, "{n}");
+            assert_eq!(center_bin(0, n), (n - 1) / 2, "{n}");
+            for k in 0..n {
+                assert_eq!(center_bin(k, n), center_bin(n - 1 - k, n));
+            }
         }
     }
 
     #[test]
     fn the_style_survives_a_round_trip_and_odd_files_are_made_usable() {
-        let style = Style { kind: Kind::Area, tint: Tint::Custom, custom: [1, 2, 3], height: 0.3, opacity: 0.7, fall: 0.6, gap: 0.1 };
+        let style = Style { kind: Kind::Area, tint: Tint::Custom, custom: [1, 2, 3], height: 0.3, opacity: 0.7, fall: 0.6, gap: 0.1, bars: 30 };
         let text = serde_json::to_string(&style).unwrap();
         assert_eq!(serde_json::from_str::<Style>(&text).unwrap(), style);
         assert_eq!(serde_json::from_str::<Style>("{}").unwrap(), Style::default());
         assert_eq!(serde_json::from_str::<Style>(r#"{"kind":"Dots"}"#).unwrap().kind, Kind::Dots);
-        let wild = Style { height: 9.0, opacity: -1.0, fall: f32::NAN, gap: 5.0, ..Style::default() }.clamped();
-        assert_eq!((wild.height, wild.opacity, wild.fall, wild.gap), (0.6, 0.1, 0.82, 0.7));
+        let wild = Style { height: 9.0, opacity: -1.0, fall: f32::NAN, gap: 5.0, bars: 5000, ..Style::default() }.clamped();
+        assert_eq!((wild.height, wild.opacity, wild.fall, wild.gap, wild.bars), (0.6, 0.1, 0.82, 0.7, 96));
+        assert_eq!(Style { bars: 0, ..Style::default() }.clamped().bars, 12);
         assert_eq!(Style::default().clamped(), Style::default());
+    }
+
+    #[test]
+    fn the_spectrum_is_squeezed_or_stretched_to_the_number_of_bars() {
+        let mut bins = [0.0; SPECTRUM_BINS];
+        bins[0] = 1.0;
+        bins[1] = 1.0;
+        let few = resample(&bins, 12);
+        assert_eq!(few.len(), 12);
+        assert_eq!(few[0], 0.5, "four measured bars are averaged into the first one: {few:?}");
+        assert!(few[1..].iter().all(|l| *l == 0.0));
+        let same = resample(&bins, SPECTRUM_BINS);
+        assert_eq!(same.as_slice(), bins.as_slice());
+        let many = resample(&[0.5; SPECTRUM_BINS], 96);
+        assert_eq!(many.len(), 96);
+        assert!(many.iter().all(|l| (*l - 0.5).abs() < 1e-6));
+        let ramp: [f32; SPECTRUM_BINS] = std::array::from_fn(|i| i as f32 / 47.0);
+        let up = resample(&ramp, 96);
+        assert!(up.windows(2).all(|w| w[0] <= w[1]), "stays smooth and in order");
     }
 
     #[test]
@@ -440,12 +490,14 @@ mod tests {
         for levels in [[0.0; SPECTRUM_BINS], [1.0; SPECTRUM_BINS], std::array::from_fn(|i| i as f32 / SPECTRUM_BINS as f32)] {
             for kind in Kind::ALL {
                 for tint in Tint::ALL {
-                    let style = Style { kind, tint, ..Style::default() };
+                    for bars in [12, 48, 96] {
+                    let style = Style { kind, tint, bars, ..Style::default() };
                     let mut output = ctx.run_ui(Default::default(), |ui| {
                         paint(ui.painter(), &style, &levels, &levels, rect, Color32::WHITE);
                     });
                     output.textures_delta.clear();
                     assert!(!output.shapes.is_empty(), "{kind:?}");
+                    }
                 }
             }
         }
