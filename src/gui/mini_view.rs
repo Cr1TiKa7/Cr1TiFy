@@ -13,6 +13,7 @@ const FULL_MIN_SIZE: egui::Vec2 = vec2(760.0, 480.0);
 const BAR: f32 = 26.0;
 const BUTTON: f32 = 34.0;
 const COVER: f32 = 100.0;
+const EXPAND: f32 = 28.0;
 
 /// Where the normal window was.
 #[derive(Clone, Copy)]
@@ -128,10 +129,30 @@ impl GuiApp {
             Some(t) => (t.name.clone(), t.artist_names()),
             None => ("Nothing is playing".to_owned(), String::new()),
         };
-        let clip = Rect::from_min_size(pos2(text_x, body.top() + 6.0), vec2(width, 44.0));
+
+        // The button that makes the player big again, top right of the body.
+        let expand = Rect::from_min_size(pos2(rect.right() - 14.0 - EXPAND, body.top() + 6.0), vec2(EXPAND, EXPAND));
+        let resp = ui.interact(expand, ui.scope_id().with("mini expand"), Sense::click()).on_hover_text("Back to the full window");
+        if resp.hovered() {
+            ui.painter().rect_filled(expand, 6.0, Color32::from_white_alpha(28));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        icons::paint(ui.painter(), expand.shrink(6.0), Icon::Mini, if resp.hovered() { text } else { muted }, false);
+        if resp.clicked() {
+            self.mini_request = Some(false);
+        }
+
+        // Song and artist sit centered over the controls below them, and start at the left
+        // edge when they are too long to fit.
+        let room = (width - 2.0 * (EXPAND + 8.0)).max(40.0);
+        let cx = text_x + width / 2.0;
+        let clip = Rect::from_center_size(pos2(cx, body.top() + 28.0), vec2(room, 44.0));
         let painter = ui.painter().with_clip_rect(clip);
-        painter.text(pos2(text_x, body.top() + 16.0), Align2::LEFT_CENTER, name, FontId::proportional(15.0), text);
-        painter.text(pos2(text_x, body.top() + 36.0), Align2::LEFT_CENTER, artists, FontId::proportional(12.5), muted);
+        for (line, font, color, y) in [(name, 15.0, text, 16.0), (artists, 12.5, muted, 36.0)] {
+            let galley = painter.layout_no_wrap(line, FontId::proportional(font), color);
+            let left = if galley.size().x <= clip.width() { cx - galley.size().x / 2.0 } else { clip.left() };
+            painter.galley(pos2(left, body.top() + y - galley.size().y / 2.0), galley, color);
+        }
 
         let controls = Rect::from_min_max(pos2(text_x, body.bottom() - 84.0), pos2(rect.right() - 14.0, body.bottom() - 4.0));
         ui.scope_builder(UiBuilder::new().max_rect(controls), |ui| self.player_center(ui));

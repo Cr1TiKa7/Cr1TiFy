@@ -3909,6 +3909,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_button_in_the_mini_player_brings_the_big_window_back() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        gui.toggle_mini();
+        frame(&mut gui, &ctx);
+        assert!(gui.mini);
+        // The button is top right of the body, below the strip of the window buttons.
+        let at = pos2(1100.0 - 14.0 - 14.0, 26.0 + 6.0 + 14.0);
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for (time, events) in [(0.0, vec![egui::Event::PointerMoved(at)]), (0.1, vec![button(true)]), (0.2, vec![button(false)])] {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))), time: Some(time), events, ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| gui.draw(ui));
+        }
+        assert_eq!(gui.mini_request, Some(false), "a click asks for the normal window");
+        frame(&mut gui, &ctx);
+        assert!(!gui.mini);
+    }
+
+    #[tokio::test]
     async fn the_cleanup_window_sorts_and_reports_what_happened() {
         use crate::{duplicates::Report, playlist_sort::Applied};
         use dedup_view::DedupEvent;

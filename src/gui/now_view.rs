@@ -98,10 +98,62 @@ impl GuiApp {
         let clip = Rect::from_min_max(pos2(left.left() + MARGIN * 0.5, cover.bottom()), pos2(left.right() - MARGIN * 0.5, cover.bottom() + text_h + 30.0));
         let painter = ui.painter().with_clip_rect(clip);
         let x = cover.center().x;
-        painter.text(pos2(x, cover.bottom() + 26.0), Align2::CENTER_CENTER, &track.name, FontId::proportional(26.0), bright);
-        painter.text(pos2(x, cover.bottom() + 56.0), Align2::CENTER_CENTER, track.artist_names(), FontId::proportional(16.0), muted);
-        if let Some(album) = &track.album {
-            painter.text(pos2(x, cover.bottom() + 80.0), Align2::CENTER_CENTER, &album.name, FontId::proportional(13.0), dim);
+        // The song and the album open the album, each artist opens the artist's page.
+        let album = track.album.as_ref().and_then(|a| a.id.clone().map(|id| (id, a.name.clone(), a.uri.clone())));
+        let mut open_album = None;
+        let mut open_artist = None;
+        let mut link = |ui: &egui::Ui, key: (&str, usize), rect: Rect, color: Color32, hover: Color32| -> Color32 {
+            let hit = rect.intersect(clip);
+            if hit.width() < 1.0 {
+                return color;
+            }
+            let resp = ui.interact(hit, ui.scope_id().with(key), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, hover));
+            }
+            if resp.clicked() {
+                match key.0 {
+                    "artist" => open_artist = Some(key.1),
+                    _ => open_album = album.clone(),
+                }
+            }
+            if resp.hovered() { hover } else { color }
+        };
+        let galley = painter.layout_no_wrap(track.name.clone(), FontId::proportional(26.0), bright);
+        let rect = Rect::from_center_size(pos2(x, cover.bottom() + 26.0), galley.size());
+        let color = if album.is_some() { link(ui, ("song", 0), rect, bright, Color32::WHITE) } else { bright };
+        painter.galley_with_override_text_color(rect.min, galley, color);
+
+        // The artists, side by side and centered as a whole.
+        let comma = painter.layout_no_wrap(", ".into(), FontId::proportional(16.0), muted);
+        let names: Vec<_> = track.artists.iter().map(|a| painter.layout_no_wrap(a.name.clone(), FontId::proportional(16.0), muted)).collect();
+        let total: f32 = names.iter().map(|g| g.size().x).sum::<f32>() + comma.size().x * names.len().saturating_sub(1) as f32;
+        let mut ax = x - total / 2.0;
+        let ay = cover.bottom() + 56.0;
+        for (i, galley) in names.into_iter().enumerate() {
+            if i > 0 {
+                painter.galley(pos2(ax, ay - comma.size().y / 2.0), comma.clone(), muted);
+                ax += comma.size().x;
+            }
+            let rect = Rect::from_min_size(pos2(ax, ay - galley.size().y / 2.0), galley.size());
+            ax += galley.size().x;
+            let color = link(ui, ("artist", i), rect, muted, Color32::WHITE);
+            painter.galley_with_override_text_color(rect.min, galley, color);
+        }
+        if let Some(a) = &track.album {
+            let galley = painter.layout_no_wrap(a.name.clone(), FontId::proportional(13.0), dim);
+            let rect = Rect::from_center_size(pos2(x, cover.bottom() + 80.0), galley.size());
+            let color = if album.is_some() { link(ui, ("album", 0), rect, dim, bright) } else { dim };
+            painter.galley_with_override_text_color(rect.min, galley, color);
+        }
+        if let Some(i) = open_artist {
+            if let Some(a) = track.artists.get(i) {
+                self.open_artist_by_uri(&a.uri, &a.name, None);
+            }
+        } else if let Some((id, name, uri)) = open_album {
+            let image = track.album.as_ref().and_then(|a| image_url(&a.images));
+            self.open_album_by_uri(id, name, uri, image);
         }
 
         if let (Some(lyrics), Some(right)) = (lyrics, right) {
