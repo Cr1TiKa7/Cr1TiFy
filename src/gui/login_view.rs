@@ -5,7 +5,9 @@
 //! Spotify only lets an app log users in with the Client ID of an app registered at
 //! developer.spotify.com. That ID is not a secret (it is in every login link, the login uses
 //! PKCE and needs no client secret). It is asked for once and remembered; a build can also
-//! carry one (`CR1TIFY_CLIENT_ID` when compiling), then nothing is asked.
+//! carry one (`CR1TIFY_CLIENT_ID` when compiling), then nothing is asked. Whoever wants to use
+//! an app of their own instead (own limits, own redirect URI) can say so on the login screen
+//! or in the settings: that ID is kept in `own-client-id.txt` and wins over the one of the build.
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +32,45 @@ pub(super) fn read_client_id(config: &Path) -> Option<String> {
 pub(super) fn save_client_id(config: &Path, id: &str) {
     let _ = std::fs::create_dir_all(config);
     let _ = std::fs::write(client_id_file(config), id.trim());
+}
+
+/// The Client ID the user chose in place of the one of the build or the environment.
+pub(super) fn own_client_id_file(config: &Path) -> PathBuf {
+    config.join("own-client-id.txt")
+}
+
+pub(super) fn read_own_client_id(config: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(own_client_id_file(config)).ok()?;
+    let id = text.trim();
+    valid_client_id(id).then(|| id.to_owned())
+}
+
+pub(super) fn save_own_client_id(config: &Path, id: &str) {
+    let _ = std::fs::create_dir_all(config);
+    let _ = std::fs::write(own_client_id_file(config), id.trim());
+}
+
+pub(super) fn clear_own_client_id(config: &Path) {
+    let _ = std::fs::remove_file(own_client_id_file(config));
+}
+
+/// The Client ID of the build or the environment: the environment is tried first, a bad value
+/// is skipped.
+fn default_client_id(from_env: Option<&str>, built_in: Option<&str>) -> Option<String> {
+    [from_env, built_in].into_iter().flatten().map(str::trim).find(|id| valid_client_id(id)).map(str::to_owned)
+}
+
+/// Uses `id` (an app of the user's own) or, with `None`, the one of the build from the next
+/// login on, and logs out so that login comes now.
+pub(super) fn switch_client_id(store: Option<&SessionStore>, id: Option<&str>) -> std::result::Result<(), String> {
+    let Some(store) = store else { return Err("This window has no saved login to replace".into()) };
+    let config = store.path().parent().ok_or("There is no config folder")?;
+    match id {
+        Some(id) if valid_client_id(id.trim()) => save_own_client_id(config, id),
+        Some(_) => return Err("That does not look like a Client ID (32 letters and digits)".into()),
+        None => clear_own_client_id(config),
+    }
+    forget_login(Some(store))
 }
 
 /// Spotify's Client IDs are 32 hex digits; anything alphanumeric of a sane length is let through
@@ -72,6 +113,67 @@ impl GuiApp {
         } else if ui.button("Log out...").clicked() {
             self.confirm_logout = true;
         }
+        self.draw_client_id_settings(ui);
+    }
+
+    /// "Spotify app": the Client ID in use, and a way to log in with an app of one's own.
+    fn draw_client_id_settings(&mut self, ui: &mut egui::Ui) {
+        let muted = Color32::GRAY;
+        let store = self.client.store();
+        let config = store.and_then(|s| s.path().parent()).map(Path::to_path_buf);
+        let own = config.as_deref().and_then(read_own_client_id);
+        let in_use = store.and_then(|s| s.load().ok()).map(|s| s.client_id);
+        let has_default = default_client_id(std::env::var("CR1TIFY_CLIENT_ID").ok().as_deref(), BUILT_IN_CLIENT_ID).is_some();
+        ui.add_space(10.0);
+        ui.label(rich("Spotify app (Client ID)", 15.0, ui.visuals().strong_text_color()));
+        ui.add_space(2.0);
+        let which = match (&in_use, &own) {
+            (Some(id), Some(o)) if id == o => format!("Your own app: {id}"),
+            (Some(id), _) if has_default => format!("The app of this build: {id}"),
+            (Some(id), _) => format!("Client ID: {id}"),
+            (None, _) => "Not logged in with a saved login".to_owned(),
+        };
+        ui.label(rich(which, 12.0, muted));
+        if let Some(action) = self.client_id_action.clone() {
+            let what = match &action {
+                Some(_) => "Log out and log in again with this Client ID?",
+                None => "Log out and log in again with the Client ID of this build?",
+            };
+            ui.label(rich(format!("{what} The window closes and starts again with the login. Your settings and each account's history stay."), 12.0, muted));
+            ui.horizontal(|ui| {
+                if ui.button("Yes, switch").clicked() {
+                    self.client_id_switch = Some(action.clone());
+                    self.client_id_action = None;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.client_id_action = None;
+                }
+            });
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.client_id_input).hint_text("Client ID of your own Spotify app").desired_width(300.0));
+            let id = self.client_id_input.trim().to_owned();
+            if ui.add_enabled(valid_client_id(&id), egui::Button::new("Use it...")).on_hover_text("Logs out and logs in again with this app").clicked() {
+                self.client_id_action = Some(Some(id));
+            }
+        });
+        if own.is_some() && has_default && ui.button("Use the Client ID of this build again...").clicked() {
+            self.client_id_action = Some(None);
+        }
+        ui.label(rich(format!("Create an app on the Spotify dashboard and add the redirect URI {DEFAULT_REDIRECT_URI} to it. Your own app has its own limits, which helps when Spotify limits the shared one."), 12.0, muted));
+    }
+
+    /// Switches the Client ID and restarts the program, which then shows the login screen.
+    pub(super) fn switch_client_id_now(&mut self, ctx: &egui::Context, id: Option<String>) {
+        self.client_id_switch = None;
+        match switch_client_id(self.client.store(), id.as_deref()) {
+            Ok(()) => {
+                self.relaunch = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(e) => self.app.apply(Msg::Error(format!("Cannot switch the Client ID: {e}"))),
+        }
     }
 
     /// Deletes the login and restarts the program, which then shows the login screen.
@@ -105,6 +207,9 @@ pub(super) struct LoginScreen {
     client_id: String,
     /// The ID comes from the build, so the field is not shown.
     fixed_id: bool,
+    /// The ID of the build or the environment, if there is one (it stays available when the
+    /// user types an own one).
+    default_id: Option<String>,
     state: LoginState,
     /// A line above the button, for example "You are logged out".
     note: Option<String>,
@@ -123,15 +228,28 @@ impl LoginScreen {
     /// An ID from the environment or the build is fixed: it is used and the field is not shown,
     /// so the user only presses the button. Otherwise the remembered ID fills the field.
     fn with_ids(config: PathBuf, note: Option<String>, from_env: Option<&str>, built_in: Option<&str>) -> Self {
-        let fixed = [from_env, built_in].into_iter().flatten().map(str::trim).find(|id| valid_client_id(id)).map(str::to_owned);
-        let fixed_id = fixed.is_some();
-        let client_id = fixed.or_else(|| read_client_id(&config)).unwrap_or_default();
+        let default_id = default_client_id(from_env, built_in);
+        // An app of the user's own comes first, then the one of the build, then the one used last.
+        let (client_id, fixed_id) = match (read_own_client_id(&config), &default_id) {
+            (Some(own), _) => (own, false),
+            (None, Some(default)) => (default.clone(), true),
+            (None, None) => (read_client_id(&config).unwrap_or_default(), false),
+        };
         let (tx, rx) = mpsc::unbounded_channel();
-        LoginScreen { config, client_id, fixed_id, state: LoginState::Idle, note, tx, rx, task: None, icon: None }
+        LoginScreen { config, client_id, fixed_id, default_id, state: LoginState::Idle, note, tx, rx, task: None, icon: None }
     }
 
     fn waiting(&self) -> bool {
         matches!(self.state, LoginState::Waiting(_))
+    }
+
+    /// Keeps the ID that is used for the login. Next to an ID of the build, a typed one is the
+    /// user's own choice and stays.
+    fn remember(&self, id: &str) {
+        save_client_id(&self.config, id);
+        if self.default_id.is_some() && !self.fixed_id {
+            save_own_client_id(&self.config, id);
+        }
     }
 
     /// Opens the browser and waits for Spotify's answer in the background.
@@ -141,7 +259,7 @@ impl LoginScreen {
             self.state = LoginState::Failed("That does not look like a Client ID (32 letters and digits)".into());
             return;
         }
-        save_client_id(&self.config, &id);
+        self.remember(&id);
         self.state = LoginState::Waiting(None);
         let tx = self.tx.clone();
         self.task = Some(tokio::spawn(async move {
@@ -233,6 +351,8 @@ impl LoginScreen {
         let body = Rect::from_min_max(pos2(rect.center().x - width / 2.0, bar.bottom() + 30.0), pos2(rect.center().x + width / 2.0, rect.bottom() - 20.0));
         let mut start = false;
         let mut cancel = false;
+        let mut back_to_default = false;
+        let mut own_app = false;
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(((body.height() - 380.0) / 3.0).max(0.0));
@@ -272,6 +392,9 @@ impl LoginScreen {
                         if ui.small_button("Copy the redirect URI").clicked() {
                             ui.ctx().copy_text(DEFAULT_REDIRECT_URI.to_owned());
                         }
+                        if self.default_id.is_some() && !busy && ui.small_button("Use the Client ID of this build").clicked() {
+                            back_to_default = true;
+                        }
                     });
                     ui.add_space(14.0);
                 }
@@ -308,10 +431,25 @@ impl LoginScreen {
                         if ui.add_sized([240.0, 40.0], button).clicked() {
                             start = true;
                         }
+                        if self.fixed_id {
+                            ui.add_space(6.0);
+                            if ui.small_button("Use my own Spotify app (Client ID)").on_hover_text("For an app you made on the Spotify dashboard, with its own limits").clicked() {
+                                own_app = true;
+                            }
+                        }
                     }
                 });
             });
         });
+        if back_to_default && let Some(default) = self.default_id.clone() {
+            clear_own_client_id(&self.config);
+            self.client_id = default;
+            self.fixed_id = true;
+        }
+        if own_app {
+            self.fixed_id = false;
+            self.client_id.clear();
+        }
         if cancel {
             self.cancel();
         } else if start {
@@ -371,6 +509,60 @@ mod tests {
         assert_eq!(LoginScreen::with_ids(dir.clone(), None, Some(env), Some(build)).client_id, env);
         let skipped = LoginScreen::with_ids(dir.clone(), None, Some("bad"), Some(build));
         assert_eq!(skipped.client_id, build);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_own_id_wins_over_the_build_and_can_be_given_up_again() {
+        let dir = temp("own");
+        let build = "ffffffffffffffffffffffffffffffff";
+        let own = "0123456789abcdef0123456789abcdef";
+        // Nothing chosen: the build's ID, field hidden.
+        let screen = LoginScreen::with_ids(dir.clone(), None, None, Some(build));
+        assert_eq!((screen.client_id.as_str(), screen.fixed_id), (build, true));
+        // Typing an own one on the screen keeps it for the next start.
+        let mut screen = screen;
+        screen.fixed_id = false;
+        screen.client_id = own.into();
+        screen.remember(own);
+        assert_eq!(read_own_client_id(&dir).as_deref(), Some(own));
+        let again = LoginScreen::with_ids(dir.clone(), None, None, Some(build));
+        assert_eq!((again.client_id.as_str(), again.fixed_id), (own, false), "the field shows the own one");
+        assert_eq!(again.default_id.as_deref(), Some(build), "the build's one stays available");
+        // A bad file is ignored, and clearing goes back to the build.
+        std::fs::write(own_client_id_file(&dir), "bad!").unwrap();
+        assert_eq!(LoginScreen::with_ids(dir.clone(), None, None, Some(build)).client_id, build);
+        save_own_client_id(&dir, own);
+        clear_own_client_id(&dir);
+        assert_eq!(read_own_client_id(&dir), None);
+        // Without an ID of the build, an own file is not written (the remembered one does it).
+        let plain = LoginScreen::with_ids(dir.clone(), None, None, None);
+        plain.remember(own);
+        assert_eq!(read_own_client_id(&dir), None);
+        assert_eq!(read_client_id(&dir).as_deref(), Some(own));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn switching_the_client_id_logs_out_and_keeps_the_choice() {
+        let dir = temp("switch");
+        let store = SessionStore::new(dir.join("session.json"));
+        let session = Session {
+            client_id: "ffffffffffffffffffffffffffffffff".into(),
+            redirect_uri: DEFAULT_REDIRECT_URI.into(),
+            token: auth::Token { access_token: "a".into(), refresh_token: None, expires_at: 0, scope: String::new() },
+        };
+        let own = "0123456789abcdef0123456789abcdef";
+        store.save(&session).unwrap();
+        assert!(switch_client_id(Some(&store), Some("nope")).is_err());
+        assert!(store.path().exists(), "a bad ID changes nothing");
+        switch_client_id(Some(&store), Some(&format!(" {own} "))).unwrap();
+        assert!(!store.path().exists());
+        assert_eq!(read_own_client_id(&dir).as_deref(), Some(own));
+        store.save(&session).unwrap();
+        switch_client_id(Some(&store), None).unwrap();
+        assert_eq!(read_own_client_id(&dir), None);
+        assert!(switch_client_id(None, Some(own)).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

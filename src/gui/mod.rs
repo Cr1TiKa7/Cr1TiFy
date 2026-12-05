@@ -680,6 +680,11 @@ struct GuiApp {
     confirm_logout: bool,
     /// The logout was confirmed: the next frame deletes the login and closes the window.
     logout_requested: bool,
+    /// The Client ID typed in the settings, what is asked about it, and what was confirmed
+    /// (`Some(None)` is the ID of the build).
+    client_id_input: String,
+    client_id_action: Option<Option<String>>,
+    client_id_switch: Option<Option<String>>,
     /// The window closes only to start again, with the login screen.
     relaunch: bool,
     /// The lyrics page is open instead of the normal content.
@@ -878,6 +883,9 @@ impl GuiApp {
             list_filter_key: String::new(),
             confirm_logout: false,
             logout_requested: false,
+            client_id_input: String::new(),
+            client_id_action: None,
+            client_id_switch: None,
             relaunch: false,
             show_lyrics: false,
             show_stats: false,
@@ -1365,6 +1373,9 @@ impl GuiApp {
         Self::handle_resize_edges(&ctx);
         if self.logout_requested {
             self.log_out(&ctx);
+        }
+        if let Some(id) = self.client_id_switch.take() {
+            self.switch_client_id_now(&ctx, id);
         }
 
         if (self.overlay_open()) && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -3339,6 +3350,29 @@ mod tests {
         assert_eq!(frame_at(0.90, vec![egui::Event::PointerMoved(x(70.0))]), None);
         // Letting go tells the last number, and 100 is reachable at the very end.
         assert_eq!(frame_at(0.95, vec![egui::Event::PointerMoved(x(120.0)), press(x(120.0), false)]), Some(100.0));
+    }
+
+    #[tokio::test]
+    async fn the_settings_offer_an_own_client_id_and_only_switch_after_the_question() {
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        gui.show_settings = true;
+        frame(&mut gui, &ctx);
+        let own = "0123456789abcdef0123456789abcdef".to_owned();
+        gui.client_id_input = own.clone();
+        frame(&mut gui, &ctx);
+        // The question for an own ID and for the one of the build both draw.
+        gui.client_id_action = Some(Some(own.clone()));
+        frame(&mut gui, &ctx);
+        gui.client_id_action = Some(None);
+        frame(&mut gui, &ctx);
+        assert!(gui.client_id_switch.is_none() && !gui.relaunch, "nothing happens before the yes");
+        // A window without a saved login cannot switch, and says so instead of closing.
+        gui.client_id_switch = Some(Some(own));
+        frame(&mut gui, &ctx);
+        assert!(!gui.relaunch);
+        assert!(gui.app.status.as_ref().is_some_and(|s| s.error && s.text.contains("Cannot switch the Client ID")), "{:?}", gui.app.status);
     }
 
     #[tokio::test]
