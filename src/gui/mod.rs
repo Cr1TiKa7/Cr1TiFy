@@ -2630,6 +2630,7 @@ impl GuiApp {
         ui.scope_builder(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(vol) = self.app.volume() {
+                self.volume_number(ui, vol);
                 if let Some(v) = self.volume_slider(ui, vol, 110.0) {
                     actions.extend(self.app.set_volume_to(v as u8));
                 }
@@ -2659,17 +2660,29 @@ impl GuiApp {
     /// A thin slider drawn from the theme. Returns the new value when the user lets go
     /// of it or clicks on it.
     fn slider(&self, ui: &mut egui::Ui, value: f64, max: f64, width: f32) -> Option<f64> {
-        self.slider_with_wheel(ui, value, max, width, None)
+        self.slider_with_wheel(ui, value, max, width, None, false)
     }
 
-    /// The volume slider: the mouse wheel over it changes the volume by 5.
+    /// The volume slider: whole percents, the mouse wheel over it changes the volume by 5, and
+    /// it answers while it is dragged (a few times a second) so the sound follows the knob.
+    /// The percent shows above the knob while the pointer is on the slider.
     fn volume_slider(&self, ui: &mut egui::Ui, volume: u32, width: f32) -> Option<f64> {
-        self.slider_with_wheel(ui, volume as f64, 100.0, width, Some(VOLUME_WHEEL_STEP))
+        self.slider_with_wheel(ui, volume as f64, 100.0, width, Some(VOLUME_WHEEL_STEP), true)
+    }
+
+    /// The volume as a number next to the slider.
+    fn volume_number(&self, ui: &mut egui::Ui, volume: u32) {
+        let muted = self.theme.color(&["muted"], Color32::GRAY);
+        let (rect, _) = ui.allocate_exact_size(vec2(26.0, 18.0), Sense::hover());
+        ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, volume.min(100).to_string(), FontId::proportional(12.0), muted);
     }
 
     /// A slider that answers with its new value when it is clicked or let go. With `wheel`
-    /// the wheel moves it by that much per notch while the pointer is over it.
-    fn slider_with_wheel(&self, ui: &mut egui::Ui, value: f64, max: f64, width: f32, wheel: Option<f64>) -> Option<f64> {
+    /// the wheel moves it by that much per notch while the pointer is over it. With `whole`
+    /// it works in whole numbers, shows the number above the knob while the pointer is on it
+    /// and also answers while it is dragged, at most every `LIVE_EVERY` seconds and only when
+    /// the number changed.
+    fn slider_with_wheel(&self, ui: &mut egui::Ui, value: f64, max: f64, width: f32, wheel: Option<f64>, whole: bool) -> Option<f64> {
         let (rect, resp) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click_and_drag());
         if let Some(step) = wheel
             && resp.hovered()
@@ -2684,6 +2697,21 @@ impl GuiApp {
         if interacting && let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
             let t = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
             shown = t * max;
+        }
+        if whole {
+            shown = shown.round();
+        }
+        // While it is dragged: an answer when the number changed, not more often than that.
+        let mut live = None;
+        if whole && resp.dragged() && !resp.drag_stopped() {
+            let now = ui.input(|i| i.time);
+            let sent: Option<(f64, f64)> = ui.data(|d| d.get_temp(resp.id));
+            if sent.is_none_or(|(v, at)| v != shown && now - at >= LIVE_EVERY) {
+                ui.data_mut(|d| d.insert_temp(resp.id, (shown, now)));
+                live = Some(shown);
+            }
+        } else if resp.drag_stopped() {
+            ui.data_mut(|d| d.remove_temp::<(f64, f64)>(resp.id));
         }
         let th = &self.theme;
         let hover = resp.hovered() || resp.dragged();
@@ -2718,7 +2746,17 @@ impl GuiApp {
             painter.circle_filled(center + vec2(0.0, 1.0), 7.0 * show, Color32::from_black_alpha((60.0 * show) as u8));
             painter.circle_filled(center, 6.0 * show, knob);
         }
-        (resp.drag_stopped() || resp.clicked()).then_some(shown)
+        if whole && hover {
+            // On its own layer, so the slider's small box does not cut it off.
+            let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, resp.id.with("readout")));
+            let center = pos2(fill.right().max(rail.left() + radius), rail.center().y);
+            let at = pos2(center.x, rail.top() - 17.0);
+            let galley = layer.layout_no_wrap(format!("{}", shown as u32), FontId::proportional(12.0), Color32::WHITE);
+            let bubble = Rect::from_center_size(at, galley.size() + vec2(12.0, 6.0));
+            layer.rect_filled(bubble, 6.0, Color32::from_black_alpha(215));
+            layer.galley(bubble.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        }
+        (resp.drag_stopped() || resp.clicked()).then_some(shown).or(live)
     }
 
     // ---- popups ----
@@ -2914,6 +2952,9 @@ const TRACK_PLAY_ZONE: f32 = 52.0;
 /// Icon buttons in the player bar: 20px glyph, 4px unpainted margin on each side, 6px gap.
 /// How much one notch of the mouse wheel over the volume slider changes the volume.
 const VOLUME_WHEEL_STEP: f64 = 5.0;
+/// How often (seconds) a dragged volume slider tells the volume. Spotify limits the app, so
+/// the sound follows the knob a few times a second, and the last value always comes at the end.
+const LIVE_EVERY: f64 = 0.2;
 const ICON_MARGIN: f32 = 4.0;
 const ICON_CELL: f32 = 20.0 + 2.0 * ICON_MARGIN;
 const ICON_GAP: f32 = 6.0;
@@ -3265,6 +3306,39 @@ mod tests {
         // Away from the slider the wheel does nothing.
         assert_eq!(frame_with(vec![egui::Event::PointerMoved(pos2(280.0, 90.0))]), None);
         assert_eq!(frame_with(vec![wheel(1.0)]), None);
+    }
+
+    #[tokio::test]
+    async fn the_volume_slider_works_in_whole_percents_and_follows_the_knob_while_it_is_dragged() {
+        let ctx = egui::Context::default();
+        let gui = gui();
+        let left = std::cell::Cell::new(0.0f32);
+        let frame_at = |time: f64, events: Vec<egui::Event>| -> Option<f64> {
+            let mut answer = None;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 100.0))), time: Some(time), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                left.set(ui.cursor().left());
+                answer = gui.volume_slider(ui, 40, 110.0);
+            });
+            output.textures_delta.clear();
+            answer
+        };
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        // Where the pointer has to be for a percent: the rail is 110 px wide.
+        let x = |percent: f32| pos2(left.get() + 110.0 * percent / 100.0, 10.0);
+        frame_at(0.0, vec![]);
+        frame_at(0.01, vec![egui::Event::PointerMoved(x(40.0))]);
+        assert_eq!(frame_at(0.02, vec![press(x(40.0), true)]), None, "nothing happens when the button goes down");
+        // The drag has started: the first number is told at once, a whole number.
+        let first = frame_at(0.05, vec![egui::Event::PointerMoved(x(60.4))]).expect("the first number of the drag");
+        assert_eq!(first, first.round());
+        assert!((first - 60.0).abs() <= 1.0, "{first}");
+        // A new number right away is held back, the same number later is not told again.
+        assert_eq!(frame_at(0.10, vec![egui::Event::PointerMoved(x(70.0))]), None);
+        assert_eq!(frame_at(0.50, vec![egui::Event::PointerMoved(x(70.0))]).map(f64::round), Some(70.0));
+        assert_eq!(frame_at(0.90, vec![egui::Event::PointerMoved(x(70.0))]), None);
+        // Letting go tells the last number, and 100 is reachable at the very end.
+        assert_eq!(frame_at(0.95, vec![egui::Event::PointerMoved(x(120.0)), press(x(120.0), false)]), Some(100.0));
     }
 
     #[tokio::test]

@@ -181,7 +181,7 @@ The play/pause, next and previous keys of the keyboard control the window while 
 
 ### Volume
 
-The last volume is kept in `volume.txt` in the config directory, and the built-in player starts with it instead of 50 %. The speaker icon next to the volume slider mutes the sound and brings the volume back with a second click; a muted volume (0) is not stored, so the player never starts silent. The mouse wheel over the slider changes the volume by 5.
+The last volume is kept in `volume.txt` in the config directory, and the built-in player starts with it instead of 50 %. The speaker icon next to the volume slider mutes the sound and brings the volume back with a second click; a muted volume (0) is not stored, so the player never starts silent. The mouse wheel over the slider changes the volume by 5. The slider works in whole percents (the pointer position is rounded, so the far right end is exactly 100), shows the number above the knob while the pointer is on it, and the classic layout has the percent as a number left of the speaker. The sound follows the knob while you drag it, at most five times a second (Spotify limits the app), and the last value is sent when you let go.
 
 ### Now Playing and colors from the cover
 
