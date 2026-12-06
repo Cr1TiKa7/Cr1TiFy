@@ -118,7 +118,7 @@ impl GuiApp {
 
     /// One playlist. Returns whether the row was clicked and whether its pin was.
     fn playlist_row(&self, ui: &mut egui::Ui, id: usize, name: &str, pinned: bool, compact: bool) -> (bool, bool) {
-        let height = if compact { 34.0 } else { 46.0 };
+        let height = if compact { 34.0 } else { 32.0 };
         let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         let pin_rect = Rect::from_center_size(pos2(full.right() - 20.0, full.center().y), vec2(24.0, 24.0));
         let pin = ui.interact(pin_rect, ui.scope_id().with(("pin", id)), Sense::click());
@@ -134,19 +134,9 @@ impl GuiApp {
         let color = st.color.unwrap_or(Color32::GRAY);
         let text_clip = Rect::from_min_max(rect.min, pos2(pin_rect.left(), rect.max.y));
         let painter = ui.painter().with_clip_rect(text_clip);
-        let (x, y) = if compact { (rect.left() + 12.0, rect.center().y) } else { (rect.left() + 24.0, rect.top() + 15.0) };
+        let x = rect.left() + if compact { 12.0 } else { 24.0 };
         let title = elided(&painter, name, FontId::proportional(14.0), color, text_clip.right() - 4.0 - x);
-        painter.galley(pos2(x, y - title.size().y / 2.0), title, color);
-        if !compact {
-            let cap = th.style(&["sidebar-caption"], false);
-            painter.text(
-                pos2(rect.left() + 24.0, rect.top() + 33.0),
-                Align2::LEFT_CENTER,
-                "PLAYLIST",
-                FontId::proportional(cap.font_size.unwrap_or(10.0)),
-                cap.color.unwrap_or(color),
-            );
-        }
+        painter.galley(pos2(x, rect.center().y - title.size().y / 2.0), title, color);
         if hovered || pinned {
             let tint = if pinned { th.color(&["accent"], Color32::GREEN) } else { color.gamma_multiply(0.8) };
             icons::paint(ui.painter(), pin_rect.shrink(4.0), Icon::Pin, tint, pinned);

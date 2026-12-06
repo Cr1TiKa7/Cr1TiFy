@@ -307,6 +307,23 @@ fn save_cover_colors(on: bool) {
     let _ = std::fs::write(path, if on { "on" } else { "off" });
 }
 
+fn cover_accent_file() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("cr1tify").join("gui-cover-accent.txt"))
+}
+
+/// Whether the cover replaces the accent color picked in Settings. Off until switched on there.
+fn cover_accent_setting() -> bool {
+    cover_accent_file().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|t| t.trim() == "on")
+}
+
+fn save_cover_accent(on: bool) {
+    let Some(path) = cover_accent_file() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, if on { "on" } else { "off" });
+}
+
 /// Uses Segoe UI where it exists (the look of the desktop client), the egui fonts otherwise.
 fn install_fonts(ctx: &egui::Context) {
     let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") else {
@@ -386,6 +403,30 @@ fn link_text(ui: &egui::Ui, id: egui::Id, pos: egui::Pos2, text: &str, font: Fon
     }
     painter.galley_with_override_text_color(rect.min, galley, shade);
     (clicked, width)
+}
+
+/// From this width on a track list has a column for the album.
+const ALBUM_COLUMN_FROM: f32 = 520.0;
+
+/// The columns of a track list, each as where it starts (from the left edge of the row) and how
+/// wide it is. The heading and the rows use the same ones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Columns {
+    title: (f32, f32),
+    artist: (f32, f32),
+    album: Option<(f32, f32)>,
+}
+
+/// The columns of a row that is `width` wide, with the title starting at `start` and `reserve`
+/// kept free on the right. `with_album` asks for the album column, which a narrow list drops.
+fn track_columns(width: f32, start: f32, reserve: f32, with_album: bool) -> Columns {
+    let room = (width - start - reserve).max(0.0);
+    let part = |from: f32, share: f32| (start + room * from, room * share);
+    if with_album && room >= ALBUM_COLUMN_FROM {
+        Columns { title: part(0.0, 0.38), artist: part(0.40, 0.28), album: Some(part(0.70, 0.29)) }
+    } else {
+        Columns { title: part(0.0, 0.55), artist: part(0.58, 0.40), album: None }
+    }
 }
 
 /// One line of a track list.
@@ -683,6 +724,8 @@ struct GuiApp {
     /// A song of the list that was started while the releases after it were still loading.
     disco_play: Option<artist_view::DiscoPlay>,
     list_filter_key: String,
+    /// A row of the shown list was clicked, so the selection is worth showing.
+    row_picked: bool,
     /// The logout was asked for in the settings and waits for the second click.
     confirm_logout: bool,
     /// The logout was confirmed: the next frame deletes the login and closes the window.
@@ -728,6 +771,8 @@ struct GuiApp {
     cover_blur: Option<egui::TextureHandle>,
     /// The setting "Colors from the cover" (a theme can ask for it as well).
     cover_colors_on: bool,
+    /// The cover also replaces the accent color picked in Settings.
+    cover_accent_on: bool,
     /// The queue panel at the right edge is open. It and the lyrics exclude each other.
     show_queue: bool,
     queue_refresh_at: Option<Instant>,
@@ -888,6 +933,7 @@ impl GuiApp {
             disco_list: false,
             disco_play: None,
             list_filter_key: String::new(),
+            row_picked: false,
             confirm_logout: false,
             logout_requested: false,
             client_id_input: String::new(),
@@ -915,6 +961,7 @@ impl GuiApp {
             cover_palette: None,
             cover_blur: None,
             cover_colors_on: !cfg!(test) && cover_colors_setting(),
+            cover_accent_on: !cfg!(test) && cover_accent_setting(),
             show_queue: false,
             queue_refresh_at: None,
             queue_polled: Instant::now(),
@@ -1192,10 +1239,15 @@ impl GuiApp {
         self.cover_colors_active().then(|| self.cover_palette.as_ref().map(|(_, p)| *p)).flatten()
     }
 
-    /// The accent that replaces the one of the theme: the cover's, or the one picked in
-    /// Settings. A cover without color (gray, black and white) gives no accent: the icons that
-    /// are on would look like the others.
+    /// The accent that replaces the one of the theme: the one picked in Settings, or the cover's
+    /// when no color is picked or the cover is asked to replace it. A cover without color (gray,
+    /// black and white) gives no accent: the icons that are on would look like the others.
     fn effective_accent(&self) -> Option<Color32> {
+        if let Some(own) = self.accent
+            && !self.cover_accent_on
+        {
+            return Some(own);
+        }
         self.cover_palette().filter(|p| p.is_colorful()).map(|p| p.accent).or(self.accent)
     }
 
@@ -1958,6 +2010,7 @@ impl GuiApp {
         if self.list_filter_key != key {
             self.list_filter_key = key;
             self.list_filter.clear();
+            self.row_picked = false;
         }
         let needle = if can_filter { self.list_filter.trim().to_lowercase() } else { String::new() };
         let shown: Vec<usize> = (0..all.len()).filter(|&i| all[i].matches(&needle)).collect();
@@ -1977,12 +2030,19 @@ impl GuiApp {
         let cover_size = (row_h - 8.0).clamp(24.0, 40.0);
         let title_dx = 48.0 + cover_size + 12.0;
         let right_reserve = 80.0 + if liked_tab { 40.0 } else { 0.0 };
+        // In an opened album every row would name the same album.
+        let with_album = self.app.detail_view().is_none_or(|v| v.tab != Tab::Albums) && all.iter().any(|r| r.album.is_some());
+        let accent = th.color(&["accent"], Color32::GREEN);
 
         // Column titles.
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
         let hp = ui.painter();
         hp.text(pos2(head.left() + 16.0, head.center().y), Align2::LEFT_CENTER, "#", FontId::proportional(12.0), muted);
-        hp.text(pos2(head.left() + title_dx, head.center().y), Align2::LEFT_CENTER, "TITLE", FontId::proportional(12.0), muted);
+        let columns = track_columns(head.width(), title_dx, right_reserve, with_album);
+        let names = [Some(("TITLE", columns.title)), Some(("ARTIST", columns.artist)), columns.album.map(|c| ("ALBUM", c))];
+        for (name, (x, _)) in names.into_iter().flatten() {
+            hp.text(pos2(head.left() + x, head.center().y), Align2::LEFT_CENTER, name, FontId::proportional(12.0), muted);
+        }
         hp.text(pos2(head.right() - 16.0, head.center().y), Align2::RIGHT_CENTER, "TIME", FontId::proportional(12.0), muted);
         hp.hline(head.x_range(), head.bottom(), Stroke::new(1.0, muted.gamma_multiply(0.3)));
         ui.add_space(4.0);
@@ -2005,7 +2065,8 @@ impl GuiApp {
                 let hover = ui.rect_contains_pointer(rect);
                 let is_playing = playing_uri.as_deref() == Some(row.uri.as_str());
                 let mut classes = vec!["row"];
-                if i == selected {
+                // A list starts with its first row selected; only a row that was clicked shows it.
+                if i == selected && self.row_picked {
                     classes.push("selected");
                 }
                 if is_playing {
@@ -2015,6 +2076,11 @@ impl GuiApp {
                 let color = st.color.unwrap_or(Color32::WHITE);
                 if let Some(bg) = st.background {
                     paint_fill(ui.painter(), rect, st.radius.unwrap_or(4.0), bg, None);
+                }
+                if is_playing {
+                    ui.painter().rect_filled(rect, st.radius.unwrap_or(4.0), accent.gamma_multiply(0.18));
+                    let bar = Rect::from_min_max(pos2(rect.left(), rect.top() + 8.0), pos2(rect.left() + 3.0, rect.bottom() - 8.0));
+                    ui.painter().rect_filled(bar, 1.5, accent);
                 }
                 let mid = rect.center().y;
                 {
@@ -2040,10 +2106,11 @@ impl GuiApp {
                     }
                 }
 
-                // The title opens the album, each artist opens the artist.
-                let title_x = rect.left() + title_dx;
-                let text_w = rect.width() - title_dx - right_reserve;
-                let title_clip = Rect::from_min_size(pos2(title_x, rect.top()), vec2(text_w * 0.55, rect.height()));
+                // The title and the album open the album, each artist opens the artist.
+                let columns = track_columns(rect.width(), title_dx, right_reserve, with_album);
+                let clip_of = |(x, w): (f32, f32)| Rect::from_min_size(pos2(rect.left() + x, rect.top()), vec2(w, rect.height()));
+                let title_x = rect.left() + columns.title.0;
+                let title_clip = clip_of(columns.title);
                 let size = st.font_size.unwrap_or(14.0);
                 let (clicked, _) = link_text(
                     ui,
@@ -2059,9 +2126,8 @@ impl GuiApp {
                 if clicked && let Some((id, name, uri)) = row.album.clone() {
                     open_album = Some((id, name, uri, image.clone()));
                 }
-                let artist_x = title_x + text_w * 0.58;
-                let artist_clip = Rect::from_min_size(pos2(artist_x, rect.top()), vec2(text_w * 0.40, rect.height()));
-                let mut x = artist_x;
+                let artist_clip = clip_of(columns.artist);
+                let mut x = artist_clip.left();
                 if row.artists.is_empty() {
                     ui.painter().with_clip_rect(artist_clip).text(pos2(x, mid), Align2::LEFT_CENTER, &row.detail, FontId::proportional(size), muted);
                 }
@@ -2077,6 +2143,13 @@ impl GuiApp {
                         open_artist = Some((uri.clone(), name.clone()));
                     }
                 }
+                if let (Some(column), Some((id, name, uri))) = (columns.album, row.album.as_ref()) {
+                    let clip = clip_of(column);
+                    let (clicked, _) = link_text(ui, ui.scope_id().with(("row album", i)), pos2(clip.left(), mid), name, FontId::proportional(size), muted, color, clip, true);
+                    if clicked {
+                        open_album = Some((id.clone(), name.clone(), uri.clone(), image.clone()));
+                    }
+                }
                 ui.painter().text(pos2(rect.right() - 16.0, mid), Align2::RIGHT_CENTER, &row.extra, FontId::proportional(13.0), muted);
 
                 // In Liked Songs the heart takes the song out again.
@@ -2086,6 +2159,7 @@ impl GuiApp {
                     let tint = if hr.hovered() { color } else { th.color(&["accent"], Color32::GREEN) };
                     icons::paint(ui.painter(), heart.shrink(4.0), Icon::Heart, tint, true);
                     if hr.clicked() {
+                        self.row_picked = true;
                         actions.extend(self.app.select(i));
                         actions.extend(self.app.unlike_selected());
                     }
@@ -2098,6 +2172,9 @@ impl GuiApp {
                     actions.extend(self.app.activate());
                 } else if resp.clicked() {
                     actions.extend(self.app.select(i));
+                }
+                if resp.clicked() || resp.secondary_clicked() {
+                    self.row_picked = true;
                 }
                 let subject = Subject::from_row(row);
                 resp.context_menu(|ui| {
@@ -2907,11 +2984,21 @@ impl GuiApp {
                 });
                 ui.add_space(4.0);
                 let mut follow = self.cover_colors_on;
-                let hint = "The accent color and the page backgrounds take the color of the cover of the playing song";
+                let hint = "The page backgrounds take the color of the cover of the playing song, and so does the accent when it is the theme color";
                 if ui.checkbox(&mut follow, "Colors from the cover").on_hover_text(hint).changed() {
                     self.cover_colors_on = follow;
                     save_cover_colors(follow);
                     self.set_theme(self.source);
+                }
+                // Only worth asking when there is a color of your own and a cover that could replace it.
+                if self.cover_colors_active() && self.accent.is_some() {
+                    let mut replace = self.cover_accent_on;
+                    let hint = "The color of the cover replaces your accent color while a song with a colorful cover plays";
+                    if ui.checkbox(&mut replace, "Accent color from the cover too").on_hover_text(hint).changed() {
+                        self.cover_accent_on = replace;
+                        save_cover_accent(replace);
+                        self.set_theme(self.source);
+                    }
                 }
                 ui.add_space(8.0);
                 self.draw_plugin_settings(ui);
@@ -3173,6 +3260,37 @@ mod tests {
         assert!(row.matches("rise against"));
         assert!(row.matches("siren"));
         assert!(!row.matches("zzz"));
+    }
+
+    #[test]
+    fn a_wide_track_list_has_an_album_column() {
+        let wide = track_columns(900.0, 100.0, 80.0, true);
+        let album = wide.album.expect("room for the album");
+        // The columns follow each other and end before the reserved space.
+        assert!(wide.title.0 + wide.title.1 <= wide.artist.0);
+        assert!(wide.artist.0 + wide.artist.1 <= album.0);
+        assert!(album.0 + album.1 <= 900.0 - 80.0);
+        // A narrow list and a list without albums give the room to title and artist.
+        for columns in [track_columns(560.0, 100.0, 80.0, true), track_columns(900.0, 100.0, 80.0, false)] {
+            assert_eq!(columns.album, None);
+            assert!(columns.artist.0 > columns.title.0 + columns.title.1);
+        }
+        assert_eq!(track_columns(50.0, 100.0, 80.0, true).title.1, 0.0);
+    }
+
+    #[tokio::test]
+    async fn the_cover_leaves_a_picked_accent_alone() {
+        let mut gui = gui();
+        let green = Color32::from_rgb(10, 200, 10);
+        gui.cover_colors_on = true;
+        gui.cover_palette = Some(("url".into(), cover_colors::Palette { tint: Color32::BLACK, accent: green }));
+        assert_eq!(gui.effective_accent(), Some(DEFAULT_ACCENT));
+        gui.cover_accent_on = true;
+        assert_eq!(gui.effective_accent(), Some(green));
+        // Without a color of your own ("Theme color") the cover's is used as before.
+        gui.cover_accent_on = false;
+        gui.accent = None;
+        assert_eq!(gui.effective_accent(), Some(green));
     }
 
     #[test]

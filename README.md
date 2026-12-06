@@ -193,7 +193,7 @@ The last volume is kept in `volume.txt` in the config directory, and the built-i
 
 A click on the small cover in the player bar opens the Now Playing page: the big cover with title, artist and album, and the synced lyrics next to it when there are some (the same lookup and scrolling as the lyrics page). The page takes its colors from the cover. The cover is read in the largest size Spotify has (640 pixels) and the soft backdrop of the glass theme is a smooth blur of it. "Fullscreen" (or `F11`) fills the whole screen and hides the title bar, the sidebar and the queue; `Esc` or "Close" brings them back.
 
-Settings has "Colors from the cover": the accent color and the background gradients of the pages and the lyrics follow the cover of the playing song (off by default, `gui-cover-colors.txt` in `%APPDATA%\cr1tify`). A theme can ask for it itself with `--cover-colors: on;`, and `--backdrop: cover;` paints the blurred cover behind the whole window. The built-in `glass` theme uses both: frosted, see-through panels over the cover.
+Settings has "Colors from the cover": the background gradients of the pages and the lyrics follow the cover of the playing song (off by default, `gui-cover-colors.txt` in `%APPDATA%\cr1tify`). The accent color you picked stays. It follows the cover only with the "Theme color" choice or with "Accent color from the cover too" (`gui-cover-accent.txt`). A theme can ask for it itself with `--cover-colors: on;`, and `--backdrop: cover;` paints the blurred cover behind the whole window. The built-in `glass` theme uses both: frosted, see-through panels over the cover.
 
 ### Artist page
 
@@ -325,7 +325,7 @@ The look comes from a CSS file. Seven come with the program (`themes/*.css`): `s
 
 **Import by link.** "Import a theme from a link..." in Settings or in the command palette (or paste the address into the palette) downloads a `.css` file and saves it in your themes folder, then switches to it. Only `https` links are taken, the file may be 128 KB at most, and the link of a file on GitHub (`.../blob/...`) or of a gist works as it is. A theme is only data (colors and sizes, nothing that runs), the file must style at least some of the known parts, and an imported file never replaces one that is there already: if the name is taken it becomes `name-2`.
 
-**Cover colors.** `--backdrop: cover;` in `:root` paints the blurred cover of the playing song behind the whole window (use see-through `rgba()` backgrounds for the panels) and `--cover-colors: on;` makes the accent and the page gradients follow the cover. `glass.css` is the example.
+**Cover colors.** `--backdrop: cover;` in `:root` paints the blurred cover of the playing song behind the whole window (use see-through `rgba()` backgrounds for the panels) and `--cover-colors: on;` makes the page gradients follow the cover, and the accent when none is picked in Settings. `glass.css` is the example.
 
 ```css
 :root { --accent: #1ed760; }                       /* custom properties, var(--accent) */

@@ -103,7 +103,8 @@ pub struct Theme {
     pub layout: Layout,
     /// `--backdrop: cover;` paints the blurred cover behind the whole window.
     pub backdrop: bool,
-    /// `--cover-colors: on;` takes the accent and the page backgrounds from the cover.
+    /// `--cover-colors: on;` takes the page backgrounds from the cover, and the accent when
+    /// none is picked in Settings (see `effective_accent`).
     pub cover_colors: bool,
     pub warnings: Vec<String>,
 }
