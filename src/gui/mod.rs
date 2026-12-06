@@ -1634,6 +1634,9 @@ impl GuiApp {
                 Tab::Liked if self.app.detail_view().is_none() => {
                     let total = self.app.liked_total;
                     self.draw_heading(ui, "Liked Songs", &format!("{total} songs"));
+                    if ui.button("Shuffle, artists apart").on_hover_text("A shuffle that does not play one artist twice in a row").clicked() {
+                        self.run(vec![Action::PlaySpread { source: crate::shuffle::Source::Liked, name: "Liked Songs".into() }]);
+                    }
                     self.draw_tracks(ui);
                 }
                 _ if self.app.detail_view().is_some() => {
@@ -1847,6 +1850,11 @@ impl GuiApp {
                             PlayTarget::Context(view.uri.clone())
                         }));
                     }
+                    if ui.button("Shuffle, artists apart").on_hover_text("A shuffle that does not play one artist twice in a row").clicked()
+                        && let Some(source) = menu_view::Subject::from_uri(&view.uri, &view.name, None).and_then(|s| self.shuffle_source(&s))
+                    {
+                        actions.push(Action::PlaySpread { source, name: view.name.clone() });
+                    }
                     if is_mix {
                         // The name of the new playlist, the one of the mix (and the day, as a daily mix is a new one every day) until changed.
                         if self.mix_name.0 != view.uri {
@@ -1860,8 +1868,15 @@ impl GuiApp {
                         if save.clicked() {
                             actions.push(Action::SaveMix { name, uris: view.tracks.iter().map(|t| t.uri.clone()).collect() });
                         }
-                    } else if view.tab != Tab::Albums && ui.button("Clean up").on_hover_text("Find duplicates, sort the playlist").clicked() {
-                        find_duplicates = true;
+                    } else if view.tab != Tab::Albums {
+                        if ui.button("Clean up").on_hover_text("Find duplicates, sort the playlist").clicked() {
+                            find_duplicates = true;
+                        }
+                        if let Some((id, _)) = self.own_playlists().into_iter().find(|(id, _)| view.uri.ends_with(&format!(":{id}")))
+                            && ui.button("New cover").on_hover_text("A cover made of the albums of this playlist. The first time Spotify asks in the browser to allow it").clicked()
+                        {
+                            actions.push(Action::MakeCover { id, name: view.name.clone() });
+                        }
                     }
                     if ui.button("Back").clicked() {
                         self.app.go_back();
@@ -3639,6 +3654,35 @@ mod tests {
                 frame(&mut gui, &ctx);
                 frame(&mut gui, &ctx);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_buttons_of_the_now_playing_page_sit_in_the_top_right_corner() {
+        fn walk(s: &egui::Shape, out: &mut Vec<egui::Pos2>) {
+            match s {
+                egui::Shape::Text(t) if ["Visualizer", "Fullscreen", "Close"].contains(&t.galley.text()) => out.push(t.pos),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut gui = gui();
+        fill(&mut gui);
+        // The visualizer would ask for the spectrum, a global that another test watches.
+        gui.viz_on = false;
+        for index in 0..gui.sources.len() {
+            gui.set_theme(index);
+            gui.show_now = true;
+            for _ in 0..3 {
+                frame(&mut gui, &ctx);
+            }
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))), ..Default::default() };
+            let output = ctx.run_ui(input, |ui| gui.draw(ui));
+            let mut found = Vec::new();
+            output.shapes.iter().for_each(|c| walk(&c.shape, &mut found));
+            assert_eq!(found.len(), 3, "theme {index}");
+            assert!(found.iter().all(|p| p.x > 700.0 && p.y < 120.0), "theme {index}: {found:?}");
         }
     }
 

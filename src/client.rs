@@ -491,6 +491,29 @@ impl Client {
             .await
     }
 
+    /// Sets the cover of a playlist you own from a JPEG. Needs `ugc-image-upload`.
+    pub async fn set_playlist_cover(&self, playlist_id: &str, jpeg: &[u8]) -> Result<()> {
+        use base64::Engine as _;
+        let url = format!("{}/playlists/{playlist_id}/images", self.api_base);
+        let body = base64::engine::general_purpose::STANDARD.encode(jpeg);
+        let mut attempt = 0;
+        loop {
+            let token = self.access_token(attempt > 0).await?;
+            let resp = self.http.put(&url).bearer_auth(token).header("Content-Type", "image/jpeg").body(body.clone()).send().await?;
+            let status = resp.status();
+            if status == StatusCode::UNAUTHORIZED && attempt == 0 {
+                attempt += 1;
+                continue;
+            }
+            if status.is_success() {
+                return Ok(());
+            }
+            let text = resp.text().await?;
+            let message = serde_json::from_str::<ApiErrorBody>(&text).map(|b| b.error.message).unwrap_or(text);
+            return Err(Error::Api { status: status.as_u16(), message });
+        }
+    }
+
     /// Appends tracks to the end of a playlist you own or collaborate on.
     pub async fn playlist_add(&self, playlist_id: &str, uris: &[String]) -> Result<()> {
         for chunk in uris.chunks(PLAYLIST_CHUNK) {

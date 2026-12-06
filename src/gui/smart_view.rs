@@ -8,8 +8,8 @@ use crate::{
 };
 
 /// What a refresh reports: the ID of the rule and the ID of the playlist with the number of
-/// songs in it, or why it failed.
-pub(super) type SmartAnswer = (String, std::result::Result<(String, usize), String>);
+/// songs in it and whether Spotify still has to allow the cover, or why it failed.
+pub(super) type SmartAnswer = (String, std::result::Result<(String, usize, bool), String>);
 
 /// The count of matching songs, worked out again only when the rule, the history or the day
 /// changed.
@@ -36,7 +36,14 @@ impl GuiApp {
         let (client, tx) = (self.client.clone(), self.smart_tx.clone());
         tokio::spawn(async move {
             let count = uris.len();
-            let result = smart::refresh(&client, &rule, &uris).await.map(|playlist| (playlist, count)).map_err(|e| e.to_string());
+            let result = match smart::refresh(&client, &rule, &uris).await {
+                Ok(playlist) => {
+                    // The songs are in; a cover that fails (too few albums) does not undo that.
+                    let blocked = rule.cover && crate::mosaic::apply(&client, &playlist).await.is_err_and(|e| crate::mosaic::needs_permission(&e));
+                    Ok((playlist, count, blocked))
+                }
+                Err(e) => Err(e.to_string()),
+            };
             let _ = tx.send((rule.id, result));
         });
     }
@@ -47,11 +54,12 @@ impl GuiApp {
             self.smart_busy.remove(&id);
             let Some(rule) = self.smart.rules.iter_mut().find(|r| r.id == id) else { continue };
             match result {
-                Ok((playlist, count)) => {
+                Ok((playlist, count, blocked)) => {
                     rule.playlist = Some(playlist);
                     rule.last_run = now_secs();
                     let text = format!("{} now has {count} songs", rule.playlist_name());
-                    self.smart_notes.insert(id, text.clone());
+                    let note = if blocked { format!("{text}. For the cover, press \"New cover\" on the playlist once, so Spotify can allow it.") } else { text.clone() };
+                    self.smart_notes.insert(id, note);
                     self.smart.save();
                     self.app.apply(Msg::Notice(text));
                 }
@@ -148,6 +156,7 @@ impl GuiApp {
             ui.end_row();
         });
         ui.checkbox(&mut rule.auto, "Update once a day while Cr1TiFy is open");
+        ui.checkbox(&mut rule.cover, "Cover made of its albums").on_hover_text("Replaces the cover of the playlist after each update");
 
         // The count of songs the rule takes now.
         let now = now_secs();
@@ -246,14 +255,14 @@ mod tests {
         gui.refresh_smart(&id);
         assert!(gui.smart_busy.is_empty());
         assert!(gui.smart_notes[&id].contains("not touched"));
-        gui.smart_tx.send((id.clone(), Ok(("newlist".into(), 3)))).unwrap();
+        gui.smart_tx.send((id.clone(), Ok(("newlist".into(), 3, false)))).unwrap();
         gui.collect_smart();
         let rule = &gui.smart.rules[0];
         assert_eq!(rule.playlist.as_deref(), Some("newlist"));
         assert!(rule.last_run > 0);
         assert!(gui.smart_notes[&id].contains("3 songs"));
         // An answer for a rule that was deleted meanwhile is dropped.
-        gui.smart_tx.send(("gone".into(), Ok(("x".into(), 1)))).unwrap();
+        gui.smart_tx.send(("gone".into(), Ok(("x".into(), 1, false)))).unwrap();
         gui.collect_smart();
         assert_eq!(gui.smart.rules.len(), 1);
     }

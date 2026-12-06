@@ -377,6 +377,25 @@ async fn execute(client: &Client, action: Action) -> Result<Option<Msg>> {
         Action::PlayMany(uris) => {
             crate::queue_playlist::play_many(client, &uris).await?;
         }
+        Action::MakeCover { id, name } => {
+            let count = match crate::mosaic::apply(client, &id).await {
+                Err(e) if crate::mosaic::needs_permission(&e) => {
+                    // The login is older than this feature: ask Spotify once, then try again.
+                    client
+                        .relogin(|url| {
+                            let _ = webbrowser::open(url);
+                        })
+                        .await?;
+                    crate::mosaic::apply(client, &id).await?
+                }
+                other => other?,
+            };
+            return Ok(Some(Msg::Notice(format!("{name} has a new cover made of {count} albums"))));
+        }
+        Action::PlaySpread { source, name } => {
+            let count = crate::shuffle::play(client, source).await?;
+            return Ok(Some(Msg::Notice(format!("Shuffled {count} songs of {name}, artists apart"))));
+        }
         Action::LoadRadar => return Ok(Some(Msg::Radar(load_radar(client).await?))),
         Action::LoadStats => return Ok(Some(stats_message(load_stats(client).await))),
         Action::GrantStats => {

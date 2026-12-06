@@ -37,6 +37,8 @@ pub const DEFAULT_SCOPES: &[&str] = &[
     "playlist-modify-public",
     "playlist-read-private",
     "playlist-read-collaborative",
+    // Uploading a cover made of the albums of a playlist.
+    "ugc-image-upload",
     // Top tracks and artists, and the recently played list, for the statistics page.
     "user-top-read",
     "user-read-recently-played",

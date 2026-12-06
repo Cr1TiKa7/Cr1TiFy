@@ -28,6 +28,7 @@ pub(super) enum Cmd {
     Next,
     Previous,
     Shuffle,
+    ShuffleLiked,
     Repeat,
     VolumeUp,
     VolumeDown,
@@ -135,6 +136,7 @@ impl GuiApp {
         add(Cmd::Next, "Next song");
         add(Cmd::Previous, "Previous song");
         add(Cmd::Shuffle, "Toggle shuffle");
+        add(Cmd::ShuffleLiked, "Shuffle Liked Songs, artists apart");
         add(Cmd::Repeat, "Change repeat mode");
         add(Cmd::VolumeUp, "Volume up");
         add(Cmd::VolumeDown, "Volume down");
@@ -214,6 +216,7 @@ impl GuiApp {
             Cmd::Next => actions.push(Action::Next),
             Cmd::Previous => actions.push(Action::Previous),
             Cmd::Shuffle => actions.extend(self.app.toggle_shuffle()),
+            Cmd::ShuffleLiked => actions.push(Action::PlaySpread { source: crate::shuffle::Source::Liked, name: "Liked Songs".into() }),
             Cmd::Repeat => actions.extend(self.app.cycle_repeat()),
             Cmd::VolumeUp => actions.extend(self.app.change_volume(10)),
             Cmd::VolumeDown => actions.extend(self.app.change_volume(-10)),

@@ -70,11 +70,18 @@ pub struct Rule {
     /// Unix seconds of the last refresh.
     #[serde(default)]
     pub last_run: u64,
+    /// Give the playlist a cover made of its albums after each update.
+    #[serde(default = "with_cover")]
+    pub cover: bool,
+}
+
+fn with_cover() -> bool {
+    true
 }
 
 impl Rule {
     pub fn new(id: String, name: String) -> Self {
-        Self { id, name, artist: String::new(), min_plays: 0, within_days: 0, quiet_days: 0, sort: Sort::MostPlayed, limit: 50, auto: false, playlist: None, last_run: 0 }
+        Self { id, name, artist: String::new(), min_plays: 0, within_days: 0, quiet_days: 0, sort: Sort::MostPlayed, limit: 50, auto: false, playlist: None, last_run: 0, cover: true }
     }
 
     /// The name of the playlist the rule fills.

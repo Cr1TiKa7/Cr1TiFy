@@ -114,6 +114,10 @@ pub enum Action {
     /// Plays a long list of songs in this order: more than one request to Spotify can hold
     /// goes through a private playlist of the user that is made once and used again.
     PlayMany(Vec<String>),
+    /// Plays a list in a shuffle that keeps the songs of one artist apart; `name` is for the notice.
+    PlaySpread { source: crate::shuffle::Source, name: String },
+    /// Gives a playlist of yours a cover made of its albums.
+    MakeCover { id: String, name: String },
     /// Looks up the newest releases of the followed artists.
     LoadRadar,
     /// Loads the listening statistics (top tracks and artists, recently played).
@@ -151,6 +155,7 @@ impl Action {
             self,
             Action::Play(_)
                 | Action::PlayMany(_)
+                | Action::PlaySpread { .. }
                 | Action::Pause
                 | Action::Next
                 | Action::Previous

@@ -121,9 +121,10 @@ impl GuiApp {
             if resp.hovered() { hover } else { color }
         };
         let galley = painter.layout_no_wrap(track.name.clone(), FontId::proportional(26.0), bright);
-        let rect = Rect::from_center_size(pos2(x, cover.bottom() + 26.0), galley.size());
-        let color = if album.is_some() { link(ui, ("song", 0), rect, bright, Color32::WHITE) } else { bright };
-        painter.galley_with_override_text_color(rect.min, galley, color);
+        // `rect` stays the whole page, the buttons are placed by it further down.
+        let title = Rect::from_center_size(pos2(x, cover.bottom() + 26.0), galley.size());
+        let color = if album.is_some() { link(ui, ("song", 0), title, bright, Color32::WHITE) } else { bright };
+        painter.galley_with_override_text_color(title.min, galley, color);
 
         // The artists, side by side and centered as a whole.
         let comma = painter.layout_no_wrap(", ".into(), FontId::proportional(16.0), muted);
@@ -136,16 +137,16 @@ impl GuiApp {
                 painter.galley(pos2(ax, ay - comma.size().y / 2.0), comma.clone(), muted);
                 ax += comma.size().x;
             }
-            let rect = Rect::from_min_size(pos2(ax, ay - galley.size().y / 2.0), galley.size());
+            let name = Rect::from_min_size(pos2(ax, ay - galley.size().y / 2.0), galley.size());
             ax += galley.size().x;
-            let color = link(ui, ("artist", i), rect, muted, Color32::WHITE);
-            painter.galley_with_override_text_color(rect.min, galley, color);
+            let color = link(ui, ("artist", i), name, muted, Color32::WHITE);
+            painter.galley_with_override_text_color(name.min, galley, color);
         }
         if let Some(a) = &track.album {
             let galley = painter.layout_no_wrap(a.name.clone(), FontId::proportional(13.0), dim);
-            let rect = Rect::from_center_size(pos2(x, cover.bottom() + 80.0), galley.size());
-            let color = if album.is_some() { link(ui, ("album", 0), rect, dim, bright) } else { dim };
-            painter.galley_with_override_text_color(rect.min, galley, color);
+            let line = Rect::from_center_size(pos2(x, cover.bottom() + 80.0), galley.size());
+            let color = if album.is_some() { link(ui, ("album", 0), line, dim, bright) } else { dim };
+            painter.galley_with_override_text_color(line.min, galley, color);
         }
         if let Some(i) = open_artist {
             if let Some(a) = track.artists.get(i) {

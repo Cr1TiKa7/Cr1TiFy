@@ -231,6 +231,14 @@ The window shows how many songs match now. The playlist is named `<name> (Cr1TiF
 
 "Find duplicates" in the header of a playlist reads it and lists the songs it has more than once. Exact copies (same track) can be removed with one click, the first copy of each stays where it is. Spotify's API removes a track by its URI, which takes out every copy, so the window removes them and puts one back at the right place. The same song from different releases (the single, the album, a remaster) is only listed, which one to keep is up to you. The same works from the command line with `playlist-duplicates`.
 
+### Shuffle that keeps artists apart
+
+"Shuffle, artists apart" (on an opened playlist, album or mix, on Liked Songs, in the right-click menu and in the command palette) is a shuffle of our own: every artist is spread evenly over the list, and two songs of one artist only follow each other when one artist has more than half of the songs. It plays at most 500 songs of the shuffled list (more than 100 go through the temporary queue playlist) and switches Spotify's own shuffle off, which would mix the order up again.
+
+### Cover made of the albums
+
+"New cover" on a playlist of yours (also in its right-click menu) uploads a picture of the covers of the albums with the most songs, three by three, or two by two when there are fewer than nine albums. It replaces the cover of the playlist. The first time Spotify asks in the browser for the permission to upload images (`ugc-image-upload`). Smart playlists have the checkbox "Cover made of its albums", which is on and updates the cover after each refresh.
+
 ### Lyrics
 
 The microphone button in the player bar (and "Lyrics" in the sidebar of the Spotube themes) opens the lyrics page, like in the Spotify app: big lines on a colored background, the line that is sung now is bright and stays near the middle, the others are dimmed. Click a line to jump to it, scroll with the mouse wheel to look around (it follows the song again after a few seconds), `Esc` closes the page. Spotify's own lyrics come from a private API, so the lyrics are fetched from [LRCLIB](https://lrclib.net), a free open database without an account. It is asked for the title, artist, album and length of the song, and only when you open the page. Songs it does not know show "No lyrics found".

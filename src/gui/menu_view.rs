@@ -3,7 +3,10 @@
 //! queue or the search results.
 
 use super::*;
-use crate::models::{Album, Artist, Track, parse_spotify_id};
+use crate::{
+    models::{Album, Artist, Track, parse_spotify_id},
+    shuffle::Source,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -191,6 +194,19 @@ impl GuiApp {
                 ui.close();
             }
         }
+        if let Some(source) = self.shuffle_source(s)
+            && ui.button("Shuffle, artists apart").on_hover_text("A shuffle that does not play one artist twice in a row").clicked()
+        {
+            actions.push(Action::PlaySpread { source, name: s.name.clone() });
+            ui.close();
+        }
+        if s.kind == Kind::Playlist
+            && let Some((id, _)) = self.own_playlists().into_iter().find(|(id, _)| s.uri.ends_with(&format!(":{id}")))
+            && ui.button("New cover from its albums").on_hover_text("Replaces the cover. The first time Spotify asks in the browser to allow it").clicked()
+        {
+            actions.push(Action::MakeCover { id, name: s.name.clone() });
+            ui.close();
+        }
         if s.kind == Kind::Playlist && ui.button("Clean up (duplicates, sorting)").clicked() {
             *intent = Some(Intent::Cleanup(s.uri.clone(), s.name.clone()));
             ui.close();
@@ -201,6 +217,19 @@ impl GuiApp {
                 ui.ctx().copy_text(link);
                 ui.close();
             }
+        }
+    }
+
+    /// What the even shuffle reads for this subject, if it is a list of songs.
+    pub(super) fn shuffle_source(&self, s: &Subject) -> Option<Source> {
+        match s.kind {
+            Kind::Playlist => Some(Source::Playlist(parse_spotify_id(&s.uri, "playlist")?)),
+            Kind::Album => Some(Source::Album(parse_spotify_id(&s.uri, "album")?)),
+            Kind::Mix => {
+                let mix = self.mixes.iter().find(|m| m.uri == s.uri)?;
+                Some(Source::Songs(mix.tracks.iter().map(|t| (t.uri.clone(), t.artists.first().map(|a| a.name.clone()).unwrap_or_default())).collect()))
+            }
+            Kind::Track | Kind::Artist => None,
         }
     }
 

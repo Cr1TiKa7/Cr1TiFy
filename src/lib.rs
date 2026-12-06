@@ -28,6 +28,8 @@ pub mod models;
 pub mod playlist_sort;
 pub mod queue_playlist;
 pub mod smart;
+pub mod shuffle;
+pub mod mosaic;
 pub mod plugins;
 pub mod webplayer;
 pub mod tui;
