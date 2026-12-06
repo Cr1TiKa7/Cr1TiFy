@@ -344,9 +344,10 @@ impl GuiApp {
                 ui.painter().rect_filled(img, corner(radius, img), Color32::from_white_alpha(16));
             }
         }
-        let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(rect.left() + 84.0, rect.top()), rect.right_bottom()));
-        clip.text(pos2(rect.left() + 84.0, rect.center().y - 8.0), Align2::LEFT_CENTER, title, FontId::proportional(14.0), text);
-        clip.text(pos2(rect.left() + 84.0, rect.center().y + 9.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(12.0), muted);
+        for (line, size, color, dy) in [(title, 14.0, text, -8.0), (subtitle, 12.0, muted, 9.0)] {
+            let galley = elided(ui.painter(), line, FontId::proportional(size), color, rect.right() - 8.0 - (rect.left() + 84.0));
+            ui.painter().galley(pos2(rect.left() + 84.0, rect.center().y + dy - galley.size().y / 2.0), galley, color);
+        }
         if let Some(subject) = subject {
             let (mut actions, mut intent) = (Vec::new(), None);
             resp.context_menu(|ui| self.subject_menu(ui, &subject, &mut actions, &mut intent));

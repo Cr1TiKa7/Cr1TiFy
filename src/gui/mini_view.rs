@@ -142,15 +142,15 @@ impl GuiApp {
             self.mini_request = Some(false);
         }
 
-        // Song and artist sit centered over the controls below them, and start at the left
-        // edge when they are too long to fit.
+        // Song and artist sit centered over the controls below them, shortened with an
+        // ellipsis when they are too long to fit.
         let room = (width - 2.0 * (EXPAND + 8.0)).max(40.0);
         let cx = text_x + width / 2.0;
         let clip = Rect::from_center_size(pos2(cx, body.top() + 28.0), vec2(room, 44.0));
         let painter = ui.painter().with_clip_rect(clip);
         for (line, font, color, y) in [(name, 15.0, text, 16.0), (artists, 12.5, muted, 36.0)] {
-            let galley = painter.layout_no_wrap(line, FontId::proportional(font), color);
-            let left = if galley.size().x <= clip.width() { cx - galley.size().x / 2.0 } else { clip.left() };
+            let galley = elided(&painter, line, FontId::proportional(font), color, clip.width());
+            let left = cx - galley.size().x / 2.0;
             painter.galley(pos2(left, body.top() + y - galley.size().y / 2.0), galley, color);
         }
 

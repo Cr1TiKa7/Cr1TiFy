@@ -194,10 +194,13 @@ impl GuiApp {
             ui.add_space(18.0);
             self.draw_goal(ui);
             ui.add_space(18.0);
-            ui.label(rich("Last 14 days", 20.0, title));
-            ui.add_space(6.0);
-            column_chart(ui, &day_columns(&summary), accent, muted, None);
-            ui.add_space(18.0);
+            // With a daily goal the days are shown there already, with the line of the goal.
+            if self.goal_minutes == 0 {
+                ui.label(rich("Last 14 days", 20.0, title));
+                ui.add_space(6.0);
+                column_chart(ui, &day_columns(&summary), accent, muted, None);
+                ui.add_space(18.0);
+            }
             ui.label(rich("Time of day", 20.0, title));
             ui.add_space(6.0);
             column_chart(ui, &hour_columns(&summary), accent, muted, None);

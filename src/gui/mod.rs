@@ -356,12 +356,19 @@ pub fn section_tabs(section: Section) -> &'static [(Tab, &'static str)] {
     }
 }
 
+/// One line of text that ends in an ellipsis when it is wider than `max_width`.
+fn elided(painter: &egui::Painter, text: impl Into<String>, font: FontId, color: Color32, max_width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width.max(0.0));
+    painter.layout_job(job)
+}
+
 /// Text that is a link while the pointer is on it: underlined and in `hover` color. Draws it
 /// left aligned at `pos` (the middle of the line), clipped to `clip`. Returns whether it was
 /// clicked and how wide the text is. With `link` false it is only text.
 #[allow(clippy::too_many_arguments)]
 fn link_text(ui: &egui::Ui, id: egui::Id, pos: egui::Pos2, text: &str, font: FontId, color: Color32, hover: Color32, clip: Rect, link: bool) -> (bool, f32) {
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let galley = elided(ui.painter(), text, font, color, clip.right() - pos.x);
     let width = galley.size().x;
     let rect = Rect::from_min_size(pos2(pos.x, pos.y - galley.size().y / 2.0), galley.size());
     let hit = rect.intersect(clip);
@@ -1513,6 +1520,8 @@ impl GuiApp {
 
         let top = Rect::from_min_max(rect.min + vec2(0.0, 18.0), pos2(rect.right(), rect.bottom() - 112.0));
         ui.scope_builder(UiBuilder::new().max_rect(top), |ui| {
+            // In a low window the playlists end here and not under "Settings".
+            ui.set_clip_rect(top.intersect(ui.clip_rect()));
             ui.spacing_mut().item_spacing.y = 2.0;
             // Back arrow: a small button, so it does not take a whole row.
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
@@ -1847,7 +1856,8 @@ impl GuiApp {
                 ui.label(rich(&view.name, title_st.font_size.unwrap_or(30.0) + 6.0, title_st.color.unwrap_or(Color32::WHITE)));
                 ui.label(rich(format!("{} of {} tracks", view.tracks.len(), view.total), 14.0, muted));
                 ui.add_space(12.0);
-                ui.horizontal(|ui| {
+                // Wrapped: a narrow window puts the buttons on a second line.
+                ui.horizontal_wrapped(|ui| {
                     if self.round_play_button(ui, 44.0).clicked() {
                         // A mix of our own is no Spotify context: it plays as a list of songs.
                         actions.push(Action::Play(if is_mix {
@@ -2319,17 +2329,23 @@ impl GuiApp {
         if self.spotube() {
             let part = |from: f32, to: f32| Rect::from_min_max(pos2(rect.left() + w * from, rect.top()), pos2(rect.left() + w * to, rect.bottom()));
             let left = Rect::from_min_max(pos2(rect.left() + pad, rect.top()), pos2(rect.left() + w * 0.29, rect.bottom()));
-            let right = Rect::from_min_max(pos2(rect.left() + w * 0.71, rect.top()), pos2(rect.right() - pad, rect.bottom()));
+            // Six icons below, and above them the slider of the same width with the speaker.
+            let right_start = (rect.left() + w * 0.71).min(rect.right() - pad - 7.0 * (ICON_CELL + ICON_GAP));
+            let right = Rect::from_min_max(pos2(right_start, rect.top()), pos2(rect.right() - pad, rect.bottom()));
+            let center = part(0.30, 0.70).with_max_x((rect.left() + w * 0.70).min(right_start - 8.0));
             ui.scope_builder(UiBuilder::new().max_rect(left), |ui| self.player_left(ui));
-            ui.scope_builder(UiBuilder::new().max_rect(part(0.30, 0.70)), |ui| self.player_center_spotube(ui));
+            ui.scope_builder(UiBuilder::new().max_rect(center), |ui| self.player_center_spotube(ui));
             ui.scope_builder(UiBuilder::new().max_rect(right), |ui| self.player_right_spotube(ui));
             return;
         }
-        let part = |from: f32, to: f32| Rect::from_min_max(pos2(rect.left() + w * from, rect.top()), pos2(rect.left() + w * to, rect.bottom()));
+        // The icons and the volume need their room: in a narrow window the controls in the
+        // middle give way to them.
         let left = Rect::from_min_max(pos2(rect.left() + pad, rect.top()), pos2(rect.left() + w * 0.29, rect.bottom()));
-        let right = Rect::from_min_max(pos2(rect.left() + w * 0.71, rect.top()), pos2(rect.right() - pad, rect.bottom()));
+        let right_start = (rect.left() + w * 0.71).min(rect.right() - pad - PLAYER_RIGHT_MIN);
+        let right = Rect::from_min_max(pos2(right_start, rect.top()), pos2(rect.right() - pad, rect.bottom()));
+        let center = Rect::from_min_max(pos2(rect.left() + w * 0.30, rect.top()), pos2((rect.left() + w * 0.70).min(right_start - 8.0), rect.bottom()));
         ui.scope_builder(UiBuilder::new().max_rect(left), |ui| self.player_left(ui));
-        ui.scope_builder(UiBuilder::new().max_rect(part(0.30, 0.70)), |ui| self.player_center(ui));
+        ui.scope_builder(UiBuilder::new().max_rect(center), |ui| self.player_center(ui));
         ui.scope_builder(UiBuilder::new().max_rect(right), |ui| self.player_right(ui));
     }
 
@@ -2384,7 +2400,7 @@ impl GuiApp {
         };
         let text_x = area.left() + 68.0;
         let max_w = (area.width() - 68.0 - 44.0).clamp(40.0, 210.0);
-        let name_galley = ui.painter().layout_no_wrap(name, FontId::proportional(14.0), text);
+        let name_galley = elided(ui.painter(), name, FontId::proportional(14.0), text, max_w);
         let name_w = name_galley.size().x.min(max_w);
         let clip = Rect::from_min_size(pos2(text_x, mid - 40.0), vec2(max_w, 80.0));
         let painter = ui.painter().with_clip_rect(clip);
@@ -2411,7 +2427,7 @@ impl GuiApp {
                 painter.galley(pos2(x, y - comma.size().y / 2.0), comma.clone(), muted);
                 x += comma.size().x;
             }
-            let galley = ui.painter().layout_no_wrap(artist.clone(), FontId::proportional(12.0), muted);
+            let galley = elided(ui.painter(), artist.clone(), FontId::proportional(12.0), muted, clip.right() - x);
             let rect = Rect::from_min_size(pos2(x, y - galley.size().y / 2.0), galley.size());
             let hit = rect.intersect(clip);
             let mut color = muted;
@@ -2662,8 +2678,11 @@ impl GuiApp {
         ui.scope_builder(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(vol) = self.app.volume() {
+                // The slider gets what the number, the speaker and the five icons leave.
+                let rest = 7.0 * ICON_CELL + 7.0 * 6.0;
+                let slider = (ui.available_width() - rest).clamp(50.0, 110.0);
                 self.volume_number(ui, vol);
-                if let Some(v) = self.volume_slider(ui, vol, 110.0) {
+                if let Some(v) = self.volume_slider(ui, vol, slider) {
                     actions.extend(self.app.set_volume_to(v as u8));
                 }
                 self.mute_button(ui, &mut actions);
@@ -2990,6 +3009,9 @@ const LIVE_EVERY: f64 = 0.2;
 const ICON_MARGIN: f32 = 4.0;
 const ICON_CELL: f32 = 20.0 + 2.0 * ICON_MARGIN;
 const ICON_GAP: f32 = 6.0;
+/// The least width of the right side of the player bar: five icons, the speaker, a short
+/// volume slider and its number.
+const PLAYER_RIGHT_MIN: f32 = 296.0;
 const TOAST_SECS: f32 = 4.0;
 const TOAST_ERROR_SECS: f32 = 8.0;
 

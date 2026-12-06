@@ -86,7 +86,7 @@ impl GuiApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Smart playlists").id(egui::Id::NULL.with("smart")).open(&mut open).collapsible(false).default_width(520.0).show(ctx, |ui| {
+        egui::Window::new("Smart playlists").id(egui::Id::NULL.with("smart")).open(&mut open).collapsible(false).default_width(520.0).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             let muted = self.theme.color(&["muted"], Color32::GRAY);
             ui.label(rich("Rules over what Cr1TiFy noted about your listening (the History page) fill a private playlist of yours, for example the songs of an artist you played five times this month, or songs you have not played for a year.", 13.0, muted));
             ui.add_space(8.0);

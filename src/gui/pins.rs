@@ -83,6 +83,7 @@ impl GuiApp {
         let mut toggle = None;
         egui::ScrollArea::vertical()
             .id_salt("sidebar playlists")
+            .min_scrolled_height(0.0)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -133,11 +134,11 @@ impl GuiApp {
         let color = st.color.unwrap_or(Color32::GRAY);
         let text_clip = Rect::from_min_max(rect.min, pos2(pin_rect.left(), rect.max.y));
         let painter = ui.painter().with_clip_rect(text_clip);
-        if compact {
-            painter.text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(14.0), color);
-        } else {
+        let (x, y) = if compact { (rect.left() + 12.0, rect.center().y) } else { (rect.left() + 24.0, rect.top() + 15.0) };
+        let title = elided(&painter, name, FontId::proportional(14.0), color, text_clip.right() - 4.0 - x);
+        painter.galley(pos2(x, y - title.size().y / 2.0), title, color);
+        if !compact {
             let cap = th.style(&["sidebar-caption"], false);
-            painter.text(pos2(rect.left() + 24.0, rect.top() + 15.0), Align2::LEFT_CENTER, name, FontId::proportional(14.0), color);
             painter.text(
                 pos2(rect.left() + 24.0, rect.top() + 33.0),
                 Align2::LEFT_CENTER,

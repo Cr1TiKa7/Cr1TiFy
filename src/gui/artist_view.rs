@@ -286,7 +286,9 @@ impl GuiApp {
         ui.add_space(8.0);
         for (i, top) in mine.tracks.iter().enumerate() {
             let sub = format!("{}  \u{b7}  {}", top.detail, if top.plays == 1 { "1 play".to_owned() } else { format!("{} plays", top.plays) });
-            if self.stat_row(ui, ("amine", i), i + 1, None, &top.name, &sub, false, Subject::from_uri(&top.uri, &top.name, None)) {
+            // The history keeps the cover of every play, the newest one will do.
+            let image = self.history.iter().rev().find(|e| e.uri == top.uri).and_then(|e| e.image.clone());
+            if self.stat_row(ui, ("amine", i), i + 1, image.as_deref(), &top.name, &sub, false, Subject::from_uri(&top.uri, &top.name, image.clone())) {
                 let uris = mine.tracks.iter().skip(i).map(|t| t.uri.clone()).collect();
                 actions.push(Action::Play(PlayTarget::Uris(uris)));
             }

@@ -7,6 +7,8 @@ use super::lyrics_view::LyricsState;
 use super::*;
 
 const MARGIN: f32 = 48.0;
+/// The height at the top that belongs to the buttons.
+const BUTTON_ROW: f32 = 54.0;
 
 impl GuiApp {
     /// Opens the page, or closes it when it is open.
@@ -79,8 +81,10 @@ impl GuiApp {
         };
 
         let text_h = 96.0;
-        let side = (left.width() - 2.0 * MARGIN).min((left.height() - text_h) * 0.86).clamp(120.0, 620.0);
-        let top = left.top() + ((left.height() - side - text_h) / 2.0).max(MARGIN * 0.5);
+        // The cover stays below the buttons in the corner.
+        let room = left.height() - text_h - BUTTON_ROW;
+        let side = (left.width() - 2.0 * MARGIN).min(room * 0.92).clamp(120.0, 620.0);
+        let top = left.top() + BUTTON_ROW + ((room - side) / 2.0).max(0.0);
         let cover = Rect::from_center_size(pos2(left.center().x, top + side / 2.0), vec2(side, side));
         let radius = corner(14.0, cover);
         ui.painter().add(
@@ -120,7 +124,7 @@ impl GuiApp {
             }
             if resp.hovered() { hover } else { color }
         };
-        let galley = painter.layout_no_wrap(track.name.clone(), FontId::proportional(26.0), bright);
+        let galley = elided(&painter, track.name.clone(), FontId::proportional(26.0), bright, clip.width());
         // `rect` stays the whole page, the buttons are placed by it further down.
         let title = Rect::from_center_size(pos2(x, cover.bottom() + 26.0), galley.size());
         let color = if album.is_some() { link(ui, ("song", 0), title, bright, Color32::WHITE) } else { bright };
@@ -143,7 +147,7 @@ impl GuiApp {
             painter.galley_with_override_text_color(name.min, galley, color);
         }
         if let Some(a) = &track.album {
-            let galley = painter.layout_no_wrap(a.name.clone(), FontId::proportional(13.0), dim);
+            let galley = elided(&painter, a.name.clone(), FontId::proportional(13.0), dim, clip.width());
             let line = Rect::from_center_size(pos2(x, cover.bottom() + 80.0), galley.size());
             let color = if album.is_some() { link(ui, ("album", 0), line, dim, bright) } else { dim };
             painter.galley_with_override_text_color(line.min, galley, color);
