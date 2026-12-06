@@ -40,14 +40,20 @@ pub struct Settings {
     /// Keeps peaks from clipping. It is always on while the equalizer is on.
     #[serde(default)]
     pub limiter: bool,
+    /// Seconds a song fades out at its end and the next one fades in at its start. 0 is off.
+    #[serde(default)]
+    pub fade: u8,
 }
+
+/// The longest fade the settings allow, in seconds.
+pub const MAX_FADE: u8 = 12;
 
 /// The names of the loudness balance steps, indexed by [`Settings::leveling`].
 pub const LEVELING: [&str; 4] = ["Off", "Light", "Medium", "Strong"];
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { enabled: false, preamp: 0.0, gains: [0.0; 10], preset: "Flat".into(), leveling: 0, limiter: false }
+        Self { enabled: false, preamp: 0.0, gains: [0.0; 10], preset: "Flat".into(), leveling: 0, limiter: false, fade: 0 }
     }
 }
 
@@ -60,12 +66,13 @@ impl Settings {
         self.preamp = clamp(self.preamp);
         self.gains = self.gains.map(clamp);
         self.leveling = self.leveling.min(LEVELING.len() as u8 - 1);
+        self.fade = self.fade.min(MAX_FADE);
         self
     }
 
     /// The values of `preset`, switched on.
     pub fn with_preset(&self, preset: &Preset) -> Self {
-        Self { enabled: self.enabled, preamp: preset.preamp, gains: preset.gains, preset: preset.name.clone(), leveling: self.leveling, limiter: self.limiter }.clamped()
+        Self { enabled: self.enabled, preamp: preset.preamp, gains: preset.gains, preset: preset.name.clone(), leveling: self.leveling, limiter: self.limiter, fade: self.fade }.clamped()
     }
 }
 
@@ -209,8 +216,8 @@ mod tests {
 
     #[test]
     fn settings_are_clamped_and_cleaned() {
-        let s = Settings { enabled: true, preamp: 40.0, gains: [99.0, -99.0, f32::NAN, f32::INFINITY, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], preset: "x".into(), leveling: 9, ..Settings::default() }.clamped();
-        assert_eq!(s.leveling, 3);
+        let s = Settings { enabled: true, preamp: 40.0, gains: [99.0, -99.0, f32::NAN, f32::INFINITY, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], preset: "x".into(), leveling: 9, fade: 99, ..Settings::default() }.clamped();
+        assert_eq!((s.leveling, s.fade), (3, MAX_FADE));
         assert_eq!((s.preamp, s.gains[0], s.gains[1], s.gains[2], s.gains[3], s.gains[4]), (12.0, 12.0, -12.0, 0.0, 0.0, 1.0));
     }
 
@@ -264,11 +271,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("eq.json"), r#"{"enabled":true,"preamp":-1.0,"gains":[1,1,1,1,1,1,1,1,1,1],"preset":"Rock"}"#).unwrap();
         let s = load_settings(&dir);
-        assert!(s.enabled && s.leveling == 0 && !s.limiter);
-        let balanced = Settings { leveling: 2, limiter: true, ..s };
+        assert!(s.enabled && s.leveling == 0 && !s.limiter && s.fade == 0);
+        let balanced = Settings { leveling: 2, limiter: true, fade: 5, ..s };
         let flat = built_in_presets().remove(0);
         let after = balanced.with_preset(&flat);
-        assert_eq!((after.leveling, after.limiter), (2, true), "a preset changes the tone, not the balance");
+        assert_eq!((after.leveling, after.limiter, after.fade), (2, true, 5), "a preset changes the tone, not the balance or the fade");
         fs::remove_dir_all(&dir).unwrap();
     }
 

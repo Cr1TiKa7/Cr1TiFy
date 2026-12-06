@@ -138,6 +138,10 @@ impl GuiApp {
         });
         ui.checkbox(&mut settings.limiter, "Limiter").on_hover_text("Keeps loud peaks from clipping");
 
+        ui.add_space(8.0);
+        ui.label(rich("Fade between songs", 12.0, muted));
+        ui.add(egui::Slider::new(&mut settings.fade, 0..=crate::equalizer::MAX_FADE).custom_formatter(super::eq_view::fade_text).clamping(egui::SliderClamping::Always));
+
         ui.add_space(6.0);
         if ui.link("All equalizer settings").clicked() {
             *close = true;

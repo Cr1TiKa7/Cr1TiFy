@@ -262,6 +262,23 @@ const HOOK: &str = r#"(() => {
     const leveler = ctx.createDynamicsCompressor();
     const levels = [null, { t: -26, k: 24, r: 3 }, { t: -32, k: 20, r: 5 }, { t: -40, k: 12, r: 9 }];
     leveler.attack.value = 0.02; leveler.release.value = 0.3;
+    // The fade between songs: a gain right behind the element that goes down in the last
+    // seconds of a song and up in the first seconds of the next. It follows the position of
+    // the element, so a seek or a pause needs no care of its own.
+    const fade = ctx.createGain();
+    src.connect(fade);
+    let fadeSecs = 0;
+    const gainAt = (t, d) => {
+      if (!fadeSecs || !isFinite(d) || d <= 0 || !isFinite(t)) return 1;
+      const n = Math.min(fadeSecs, d / 2);
+      return Math.max(0, Math.min(1, t / n, (d - t) / n));
+    };
+    setInterval(() => {
+      const now = ctx.currentTime, t = el.currentTime, d = el.duration;
+      fade.gain.cancelScheduledValues(now);
+      fade.gain.setValueAtTime(gainAt(t, d), now);
+      fade.gain.linearRampToValueAtTime(gainAt(el.paused ? t : t + 0.1 * el.playbackRate, d), now + 0.1);
+    }, 100);
     let on = null, last = '', wantSink = null;
     const useSink = async () => {
       try {
@@ -304,13 +321,13 @@ const HOOK: &str = r#"(() => {
       const key = [eq, level, lim].join();
       if (key === on) return;
       on = key;
-      src.disconnect();
+      fade.disconnect();
       [pre, ...filters, leveler, limiter].forEach(n => { try { n.disconnect(); } catch (e) {} });
       const nodes = [];
       if (eq) nodes.push(pre, ...filters);
       if (level) nodes.push(leveler);
       if (eq || lim) nodes.push(limiter);
-      let prev = src;
+      let prev = fade;
       nodes.forEach(n => { prev.connect(n); prev = n; });
       prev.connect(ctx.destination);
       prev.connect(analyser);
@@ -318,6 +335,7 @@ const HOOK: &str = r#"(() => {
     route(false, 0, false);
     const poll = () => fetch(eqUrl, { cache: 'no-store' }).then(r => r.json()).then(s => {
       viz = !!s.viz;
+      fadeSecs = s.fade | 0;
       if ((s.output || '') !== wantSink) { wantSink = s.output || ''; useSink(); }
       const key = JSON.stringify(s);
       if (key !== last) {
@@ -331,7 +349,7 @@ const HOOK: &str = r#"(() => {
           leveler.ratio.setTargetAtTime(lv.r, ctx.currentTime, 0.03);
         }
         route(!!s.enabled, lv ? 1 : 0, !!s.limiter);
-        send({ eq: s.enabled ? s.preset : 'off', leveling: s.leveling | 0, limiter: !!s.limiter });
+        send({ eq: s.enabled ? s.preset : 'off', leveling: s.leveling | 0, limiter: !!s.limiter, fade: s.fade | 0 });
       }
     }).catch(() => {});
     poll();
@@ -611,6 +629,8 @@ mod tests {
         assert!(script.contains("'http://127.0.0.1:1/p/x/status'") && script.contains("'http://127.0.0.1:1/p/x/eq'"));
         assert!(script.contains("freqs = [32,64,125,250,500,1000,2000,4000,8000,16000]"));
         assert!(script.contains("const BARS = 48"));
+        // The fade between songs follows the position of the element and the polled setting.
+        assert!(script.contains("fadeSecs = s.fade | 0") && script.contains("el.currentTime") && script.contains("let prev = fade;"));
         assert!(!script.contains("__"), "every placeholder is filled");
     }
 
@@ -689,10 +709,12 @@ mod tests {
         // The equalizer values are readable by the SDK frame (CORS) and follow the window.
         eq.lock().unwrap().enabled = true;
         eq.lock().unwrap().gains[0] = 6.0;
+        eq.lock().unwrap().fade = 5;
         let eq_reply = request(port, &format!("GET /p/{secret}/eq HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).await;
         assert!(eq_reply.starts_with("HTTP/1.1 200 OK"), "{eq_reply}");
         assert!(eq_reply.contains("Access-Control-Allow-Origin: *"), "{eq_reply}");
         assert!(eq_reply.contains(r#""enabled":true"#) && eq_reply.contains(r#""gains":[6.0,"#), "{eq_reply}");
+        assert!(eq_reply.contains(r#""fade":5"#), "{eq_reply}");
         assert!(!page.contains("Access-Control-Allow-Origin"), "only the equalizer values are open to other origins");
 
         // The chosen output goes the same way, and the page reports the devices it found.

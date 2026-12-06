@@ -14,6 +14,11 @@ fn band_label(hz: u32) -> String {
     if hz >= 1000 { format!("{}k", hz / 1000) } else { hz.to_string() }
 }
 
+/// "Off" or "5 s", for the slider of the fade.
+pub(super) fn fade_text(value: f64, _: std::ops::RangeInclusive<usize>) -> String {
+    if value < 0.5 { "Off".into() } else { format!("{value:.0} s") }
+}
+
 fn gain_label(db: f32) -> String {
     if db.abs() < 0.05 { "0".into() } else { format!("{db:+.1}") }
 }
@@ -107,6 +112,12 @@ impl GuiApp {
             ui.checkbox(&mut settings.limiter, "Limiter").on_hover_text("Keeps loud peaks from clipping");
         });
         ui.label(rich("Loudness balance evens out quiet and loud parts, for late evenings or a noisy room.", 11.0, muted));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("Fade between songs");
+            ui.add(egui::Slider::new(&mut settings.fade, 0..=equalizer::MAX_FADE).custom_formatter(fade_text).clamping(egui::SliderClamping::Always));
+        });
+        ui.label(rich("A song fades out at its end and the next one fades in. They do not play over each other: the player of Spotify only plays one song at a time.", 11.0, muted));
         ui.add_space(10.0);
 
         ui.horizontal(|ui| {
