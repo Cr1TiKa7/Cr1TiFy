@@ -273,8 +273,11 @@ const HOOK: &str = r#"(() => {
       const n = Math.min(fadeSecs, d / 2);
       return Math.max(0, Math.min(1, t / n, (d - t) / n));
     };
+    let ticks = 0;
     setInterval(() => {
       const now = ctx.currentTime, t = el.currentTime, d = el.duration;
+      // With CR1TIFY_PLAYER_DEBUG set this shows what the fade goes by, every two seconds.
+      if (fadeSecs && !el.paused && ++ticks % 20 === 0) send({ fadeAt: t, fadeOf: d, gain: fade.gain.value });
       fade.gain.cancelScheduledValues(now);
       fade.gain.setValueAtTime(gainAt(t, d), now);
       fade.gain.linearRampToValueAtTime(gainAt(el.paused ? t : t + 0.1 * el.playbackRate, d), now + 0.1);

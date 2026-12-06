@@ -233,7 +233,7 @@ The window shows how many songs match now. The playlist is named `<name> (Cr1TiF
 
 ### Shuffle that keeps artists apart
 
-"Shuffle, artists apart" (on an opened playlist, album or mix, on Liked Songs, in the right-click menu and in the command palette) is a shuffle of our own: every artist is spread evenly over the list, and two songs of one artist only follow each other when one artist has more than half of the songs. It plays at most 500 songs of the shuffled list (more than 100 go through the temporary queue playlist) and switches Spotify's own shuffle off, which would mix the order up again.
+"Shuffle, artists apart" (on an opened playlist, album or mix, on Liked Songs, in the right-click menu and in the command palette) is a shuffle of our own: every artist is spread evenly over the list, and two songs of one artist only follow each other when one artist has more than half of the songs. It plays at most 500 songs (of a longer playlist or of Liked Songs a random ten pages from all over the list are read, so Spotify is not asked a hundred times; more than 100 songs go through the temporary queue playlist) and switches Spotify's own shuffle off, which would mix the order up again.
 
 ### Cover made of the albums
 

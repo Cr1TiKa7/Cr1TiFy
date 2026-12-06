@@ -1067,6 +1067,12 @@ impl GuiApp {
 
     fn run(&mut self, actions: Vec<Action>) {
         for action in actions {
+            // Both read from Spotify for a few seconds before anything happens.
+            match &action {
+                Action::PlaySpread { name, .. } => self.app.apply(Msg::Notice(format!("Shuffling {name}..."))),
+                Action::MakeCover { name, .. } => self.app.apply(Msg::Notice(format!("Making a cover for {name}..."))),
+                _ => {}
+            }
             tui::dispatch(self.client.clone(), self.tx.clone(), action);
         }
     }

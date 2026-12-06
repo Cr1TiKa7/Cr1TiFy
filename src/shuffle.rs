@@ -16,8 +16,6 @@ const PAGE: u32 = 50;
 /// How many songs of the shuffled list are played. A longer list would take too many requests
 /// to put into the playlist of the queue.
 pub const MAX_PLAY: usize = 500;
-/// Reading stops here, so a huge library cannot run into the request limit for hours.
-const MAX_READ: usize = 5000;
 
 /// What to shuffle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,36 +82,56 @@ fn entry(track: &Track) -> Option<(String, String)> {
     track.uri.starts_with("spotify:track:").then(|| (track.uri.clone(), artist))
 }
 
+/// Which pages of a playlist or of Liked Songs are read: all of a short list, otherwise a
+/// random pick over the whole list, enough for [`MAX_PLAY`] songs.
+fn offsets<R: RngExt + ?Sized>(total: u32, rng: &mut R) -> Vec<u32> {
+    let mut pages: Vec<u32> = (0..total.div_ceil(PAGE)).collect();
+    let wanted = (MAX_PLAY / PAGE as usize).min(pages.len());
+    for i in 0..wanted {
+        let other = rng.random_range(i..pages.len());
+        pages.swap(i, other);
+    }
+    pages.truncate(wanted);
+    pages.sort_unstable();
+    pages.into_iter().map(|p| p * PAGE).collect()
+}
+
+/// One page of a playlist or of Liked Songs, and how long the whole list is.
+async fn page(client: &Client, source: &Source, limit: u32, offset: u32) -> Result<(Vec<(String, String)>, u32)> {
+    Ok(match source {
+        Source::Playlist(id) => {
+            let page = client.playlist_items(id, limit, offset).await?;
+            (page.items.iter().filter_map(|i| entry(i.item.as_ref()?)).collect(), page.total)
+        }
+        _ => {
+            let page = client.saved_tracks(limit, offset).await?;
+            (page.items.iter().filter_map(|i| entry(&i.track)).collect(), page.total)
+        }
+    })
+}
+
 async fn read(client: &Client, source: Source) -> Result<Vec<(String, String)>> {
     let mut songs = Vec::new();
-    let mut offset = 0;
-    loop {
-        let (page, more): (Vec<(String, String)>, bool) = match &source {
-            Source::Songs(known) => return Ok(known.clone()),
-            Source::Playlist(id) => {
-                let page = client.playlist_items(id, PAGE, offset).await?;
-                let more = page.next.is_some() && !page.items.is_empty();
-                offset += page.items.len() as u32;
-                (page.items.iter().filter_map(|i| entry(i.item.as_ref()?)).collect(), more)
+    match &source {
+        Source::Songs(known) => return Ok(known.clone()),
+        Source::Album(id) => loop {
+            let page = client.album_tracks(id, PAGE, songs.len() as u32).await?;
+            let more = page.next.is_some() && !page.items.is_empty();
+            songs.extend(page.items.iter().filter_map(entry));
+            if !more {
+                break;
             }
-            Source::Album(id) => {
-                let page = client.album_tracks(id, PAGE, offset).await?;
-                let more = page.next.is_some() && !page.items.is_empty();
-                offset += page.items.len() as u32;
-                (page.items.iter().filter_map(entry).collect(), more)
+        },
+        Source::Playlist(_) | Source::Liked => {
+            let (_, total) = page(client, &source, 1, 0).await?;
+            // The offsets are made before the loop: the generator cannot cross an await.
+            let wanted = offsets(total, &mut rand::rng());
+            for offset in wanted {
+                songs.extend(page(client, &source, PAGE, offset).await?.0);
             }
-            Source::Liked => {
-                let page = client.saved_tracks(PAGE, offset).await?;
-                let more = page.next.is_some() && !page.items.is_empty();
-                offset += page.items.len() as u32;
-                (page.items.iter().filter_map(|i| entry(&i.track)).collect(), more)
-            }
-        };
-        songs.extend(page);
-        if !more || songs.len() >= MAX_READ {
-            return Ok(songs);
         }
     }
+    Ok(songs)
 }
 
 /// Reads the songs, shuffles them and plays them in that order. Returns how many are played.
@@ -124,9 +142,12 @@ pub async fn play(client: &Client, source: Source) -> Result<usize> {
     }
     let artists: Vec<String> = songs.iter().map(|(_, a)| a.clone()).collect();
     let uris: Vec<String> = spread(&artists, &mut rand::rng()).into_iter().take(MAX_PLAY).map(|i| songs[i].0.clone()).collect();
+    // Spotify's own shuffle would mix the order up again: off before the start, so it begins
+    // with the first song, and again afterwards for a device that was asleep before. Neither
+    // may fail a list that plays.
+    let _ = client.set_shuffle(false, None).await;
     crate::queue_playlist::play_many(client, &uris).await?;
-    // Spotify's own shuffle would mix the order up again.
-    client.set_shuffle(false, None).await?;
+    let _ = client.set_shuffle(false, None).await;
     Ok(uris.len())
 }
 
@@ -177,6 +198,16 @@ mod tests {
             let places: Vec<usize> = order.iter().enumerate().filter(|(_, s)| list[**s] == "a").map(|(i, _)| i).collect();
             assert!(places[0] < 40 && places[4] >= 60, "{places:?}");
         }
+    }
+
+    #[test]
+    fn a_long_list_is_sampled_in_a_few_pages() {
+        let mut rng = rand::rng();
+        assert_eq!(offsets(0, &mut rng), Vec::<u32>::new());
+        assert_eq!(offsets(120, &mut rng), [0, 50, 100], "a short list is read whole");
+        let wanted = offsets(5000, &mut rng);
+        assert_eq!(wanted.len(), 10);
+        assert!(wanted.windows(2).all(|w| w[0] < w[1]) && wanted.iter().all(|o| o % PAGE == 0 && *o < 5000), "{wanted:?}");
     }
 
     #[test]
