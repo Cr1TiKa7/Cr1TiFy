@@ -10,6 +10,87 @@ const MARGIN: f32 = 48.0;
 /// The height at the top that belongs to the buttons.
 const BUTTON_ROW: f32 = 54.0;
 
+/// How large the cover (`gui-cover-size.txt`) or the lyrics (`gui-lyrics-size.txt`) are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ViewSize {
+    Small,
+    Medium,
+    /// As large as the page allows, the size before there was a choice.
+    #[default]
+    Large,
+}
+
+impl ViewSize {
+    /// Part of the largest cover side that fits.
+    fn scale(self) -> f32 {
+        match self {
+            Self::Small => 0.55,
+            Self::Medium => 0.78,
+            Self::Large => 1.0,
+        }
+    }
+
+    /// Factor for the font size and gaps of the lyrics.
+    pub(super) fn lyrics_scale(self) -> f32 {
+        match self {
+            Self::Small => 0.65,
+            Self::Medium => 0.82,
+            Self::Large => 1.0,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Medium => "Medium",
+            Self::Large => "Large",
+        }
+    }
+
+    const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    fn parse(text: &str) -> Self {
+        match text.trim() {
+            "small" => Self::Small,
+            "medium" => Self::Medium,
+            _ => Self::Large,
+        }
+    }
+}
+
+pub(super) const COVER_SIZE_FILE: &str = "gui-cover-size.txt";
+pub(super) const LYRICS_SIZE_FILE: &str = "gui-lyrics-size.txt";
+
+pub(super) const LYRICS_LINES_FILE: &str = "gui-lyrics-lines.txt";
+/// The choices of the "Lines" button; 0 shows all lines.
+const LINE_CHOICES: [u8; 4] = [0, 4, 6, 8];
+
+fn parse_lines(text: &str) -> u8 {
+    text.trim().parse().ok().filter(|n| LINE_CHOICES.contains(n)).unwrap_or(0)
+}
+
+pub(super) fn lines_setting() -> u8 {
+    crate::equalizer::config_dir().and_then(|d| std::fs::read_to_string(d.join(LYRICS_LINES_FILE)).ok()).map_or(0, |t| parse_lines(&t))
+}
+
+pub(super) fn size_setting(file: &str) -> ViewSize {
+    crate::equalizer::config_dir()
+        .and_then(|d| std::fs::read_to_string(d.join(file)).ok())
+        .map_or_else(ViewSize::default, |t| ViewSize::parse(&t))
+}
+
+fn save_size(file: &str, size: ViewSize) {
+    save_size_text(file, &size.name().to_lowercase());
+}
+
+fn save_size_text(file: &str, text: &str) {
+    let Some(path) = crate::equalizer::config_dir().map(|d| d.join(file)) else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, text);
+}
+
 impl GuiApp {
     /// Opens the page, or closes it when it is open.
     pub(super) fn toggle_now(&mut self, fullscreen: bool) {
@@ -40,8 +121,14 @@ impl GuiApp {
         let rect = ui.ctx().content_rect();
         let body = self.theme.style(&["body"], false).background.map_or(Color32::from_rgb(12, 12, 18), Fill::color);
         ui.painter().rect_filled(rect, 0.0, body);
+        let shade = Color32::from_gray(135);
+        let mut fade_in = 1.0;
+        if let Some((old, since)) = &self.cover_blur_fade {
+            egui::Image::new(old).fit_to_exact_size(rect.size()).tint(shade).paint_at(ui, rect);
+            fade_in = (since.elapsed().as_secs_f32() / super::COVER_FADE.as_secs_f32()).min(1.0);
+        }
         if let Some(tex) = &self.cover_blur {
-            egui::Image::new(tex).fit_to_exact_size(rect.size()).tint(Color32::from_gray(135)).paint_at(ui, rect);
+            egui::Image::new(tex).fit_to_exact_size(rect.size()).tint(shade.gamma_multiply(fade_in)).paint_at(ui, rect);
         }
     }
 
@@ -56,7 +143,7 @@ impl GuiApp {
             && let Some((_, p)) = &self.cover_palette
         {
             let bottom = th.style(&["body"], false).background.map_or(Color32::from_rgb(18, 18, 18), Fill::color);
-            paint_fill(ui.painter(), rect, 0.0, Fill::Gradient(p.tint, bottom), None);
+            paint_fill(ui.painter(), rect, 0.0, Fill::Gradient(self.shown_tint().unwrap_or(p.tint), bottom), None);
         }
 
         let accent = th.color(&["accent"], Color32::WHITE);
@@ -68,22 +155,29 @@ impl GuiApp {
         };
 
         // Lyrics go to the right when there are some, otherwise the cover is centered.
-        let lyrics = self.ensure_lyrics().and_then(|key| match self.lyrics.get(&key) {
+        let key = self.ensure_lyrics();
+        let state = key.and_then(|key| self.lyrics.get(&key));
+        let lyrics = match state {
             Some(LyricsState::Ready(l)) if !l.lines.is_empty() && !l.instrumental => Some(l.clone()),
             _ => None,
-        });
-        let (left, right) = match lyrics {
-            Some(_) => {
+        };
+        // While the lyrics of a new song load, the cover stays where it was, so it does not
+        // jump to the middle and back at every song change.
+        if !matches!(state, Some(LyricsState::Loading)) {
+            self.now_split = lyrics.is_some();
+        }
+        let (left, right) = match self.now_split {
+            true => {
                 let split = rect.left() + rect.width() * 0.46;
                 (Rect::from_min_max(rect.min, pos2(split, rect.bottom())), Some(Rect::from_min_max(pos2(split, rect.top()), rect.max)))
             }
-            None => (rect, None),
+            false => (rect, None),
         };
 
         let text_h = 96.0;
         // The cover stays below the buttons in the corner.
         let room = left.height() - text_h - BUTTON_ROW;
-        let side = (left.width() - 2.0 * MARGIN).min(room * 0.92).clamp(120.0, 620.0);
+        let side = ((left.width() - 2.0 * MARGIN).min(room * 0.92).clamp(120.0, 620.0) * self.now_cover_size.scale()).max(120.0);
         let top = left.top() + BUTTON_ROW + ((room - side) / 2.0).max(0.0);
         let cover = Rect::from_center_size(pos2(left.center().x, top + side / 2.0), vec2(side, side));
         let radius = corner(14.0, cover);
@@ -170,12 +264,55 @@ impl GuiApp {
     }
 
     /// Fullscreen and Close in the top right corner.
+    /// The menu of the "Display" button: cover size, lyrics size and how many lines are shown.
+    fn display_menu(&mut self, ui: &mut egui::Ui) {
+        let (cover, lyrics, lines) = (self.now_cover_size, self.lyrics_size, self.lyrics_lines);
+        egui::Grid::new("now display").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            ui.label("Cover");
+            ui.horizontal(|ui| {
+                for size in ViewSize::ALL {
+                    ui.selectable_value(&mut self.now_cover_size, size, size.name());
+                }
+            });
+            ui.end_row();
+            ui.label("Lyrics");
+            ui.horizontal(|ui| {
+                for size in ViewSize::ALL {
+                    ui.selectable_value(&mut self.lyrics_size, size, size.name());
+                }
+            });
+            ui.end_row();
+            ui.label("Lines").on_hover_text("How many lines of synced lyrics are shown around the sung one");
+            ui.horizontal(|ui| {
+                for n in LINE_CHOICES {
+                    ui.selectable_value(&mut self.lyrics_lines, n, if n == 0 { "All".to_owned() } else { n.to_string() });
+                }
+            });
+            ui.end_row();
+        });
+        if cfg!(test) {
+            return;
+        }
+        if self.now_cover_size != cover {
+            save_size(COVER_SIZE_FILE, self.now_cover_size);
+        }
+        if self.lyrics_size != lyrics {
+            save_size(LYRICS_SIZE_FILE, self.lyrics_size);
+        }
+        if self.lyrics_lines != lines {
+            save_size_text(LYRICS_LINES_FILE, &self.lyrics_lines.to_string());
+        }
+    }
+
     fn draw_now_buttons(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let size = vec2(110.0, 30.0);
         let y = rect.top() + 14.0;
         let close = Rect::from_min_size(pos2(rect.right() - 16.0 - size.x, y), size);
         let full = Rect::from_min_size(pos2(close.left() - 8.0 - size.x, y), size);
         let viz = Rect::from_min_size(pos2(full.left() - 8.0 - size.x, y), size);
+        let display = Rect::from_min_size(pos2(viz.left() - 8.0 - size.x, y), size);
+        let resp = ui.put(display, egui::Button::new("Display")).on_hover_text("Size of the cover and the lyrics, kept for the next start");
+        egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.display_menu(ui));
         let label = if self.viz_panel { "Close options" } else { "Visualizer" };
         if ui.put(viz, egui::Button::new(label)).on_hover_text("Style and colors of the visualizer, for the built-in player").clicked() {
             self.viz_panel = !self.viz_panel;
@@ -188,5 +325,30 @@ impl GuiApp {
         if ui.put(close, egui::Button::new("Close")).clicked() {
             self.close_overlays();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LINE_CHOICES, ViewSize, parse_lines};
+
+    #[test]
+    fn the_line_count_reads_back() {
+        for n in LINE_CHOICES {
+            assert_eq!(parse_lines(&n.to_string()), n);
+        }
+        assert_eq!(parse_lines("5"), 0);
+        assert_eq!(parse_lines("x"), 0);
+    }
+
+    #[test]
+    fn the_sizes_read_back() {
+        assert_eq!(ViewSize::default(), ViewSize::Large);
+        for size in ViewSize::ALL {
+            assert_eq!(ViewSize::parse(&size.name().to_lowercase()), size);
+        }
+        assert_eq!(ViewSize::parse("garbage"), ViewSize::Large);
+        assert!(ViewSize::Small.scale() < ViewSize::Medium.scale() && ViewSize::Medium.scale() < ViewSize::Large.scale());
+        assert!(ViewSize::Small.lyrics_scale() < ViewSize::Medium.lyrics_scale() && ViewSize::Large.lyrics_scale() == 1.0);
     }
 }
