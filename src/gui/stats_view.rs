@@ -263,7 +263,8 @@ impl GuiApp {
                         let scenes: Vec<&crate::mixes::Mix> = self.mixes.iter().filter(|m| m.weight > 0.0).collect();
                         let top = scenes.iter().map(|m| m.weight).fold(0.0_f32, f32::max).max(0.001);
                         for mix in &scenes {
-                            let label = mix.favorites.first().map_or("", String::as_str);
+                            // The scene is named after its seed artist, like its mix on Home.
+                            let label = mix.name.strip_suffix(" Mix").unwrap_or(&mix.name);
                             bar(ui, label, mix.weight / top, &format!("{} of your top artists", mix.favorites.len()), half, self.accent_color());
                         }
                         if scenes.is_empty() {
@@ -535,11 +536,15 @@ pub(super) fn bar(ui: &mut egui::Ui, label: &str, fraction: f32, value: &str, wi
     ui.painter()
         .with_clip_rect(Rect::from_min_size(rect.min, vec2(label_w - 6.0, rect.height())))
         .text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.0), Color32::from_gray(210));
-    let max_w = (width - label_w - 40.0).max(10.0);
+    // Room for the value text after the bar, so it never runs into the next column.
+    let galley = (!value.is_empty()).then(|| ui.painter().layout_no_wrap(value.to_owned(), FontId::proportional(12.0), Color32::GRAY));
+    let value_w = galley.as_ref().map_or(0.0, |g| g.size().x + 8.0);
+    let max_w = (width - label_w - value_w.max(40.0)).max(10.0);
     let bar = Rect::from_min_size(pos2(rect.left() + label_w, rect.center().y - 5.0), vec2((max_w * fraction).max(4.0), 10.0));
     ui.painter().rect_filled(bar, 5.0, color);
-    if !value.is_empty() {
-        ui.painter().text(pos2(bar.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, value, FontId::proportional(12.0), Color32::GRAY);
+    if let Some(galley) = galley {
+        let pos = pos2(bar.right() + 8.0, rect.center().y - galley.size().y / 2.0);
+        ui.painter().with_clip_rect(rect).galley(pos, galley, Color32::GRAY);
     }
 }
 
