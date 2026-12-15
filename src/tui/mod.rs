@@ -104,7 +104,7 @@ fn spawn_input_thread(tx: mpsc::UnboundedSender<Msg>) {
 pub fn spawn_cover_load(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, url: String) {
     tokio::spawn(async move {
         let image = match client.download_image(&url).await {
-            Ok(bytes) => tokio::task::spawn_blocking(move || cover::decode(&bytes))
+            Ok(bytes) => tokio::task::spawn_blocking(move || cover::decode(&bytes, cover::COVER_SIZE))
                 .await
                 .ok()
                 .flatten(),

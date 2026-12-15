@@ -293,6 +293,11 @@ fn save_accent(accent: Option<Color32>) {
     let _ = std::fs::write(path, text);
 }
 
+/// How long the blurred cover of the song before takes to fade out.
+const COVER_FADE: Duration = Duration::from_millis(900);
+/// How fast the tint of the background follows a new cover (per second, about 1 s in all).
+const TINT_EASE: f32 = 4.0;
+
 fn cover_colors_file() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("cr1tify").join("gui-cover-colors.txt"))
 }
@@ -774,10 +779,22 @@ struct GuiApp {
     /// Colors of the playing cover: the cover's URL and what was taken from it.
     cover_palette: Option<(String, cover_colors::Palette)>,
     cover_blur: Option<egui::TextureHandle>,
+    /// The blurred cover of the song before, faded out over the new one since the instant.
+    cover_blur_fade: Option<(egui::TextureHandle, Instant)>,
+    /// The tint of the cover as it is shown now: it follows the playing cover over a moment.
+    shown_tint: Option<[f32; 3]>,
     /// The setting "Colors from the cover" (a theme can ask for it as well).
     cover_colors_on: bool,
     /// The cover also replaces the accent color picked in Settings.
     cover_accent_on: bool,
+    /// How large the cover is drawn on the Now Playing page.
+    now_cover_size: now_view::ViewSize,
+    /// How large the lyrics are drawn, on the Now Playing page and in the lyrics panel.
+    lyrics_size: now_view::ViewSize,
+    /// The Now Playing page shows lyrics next to the cover; kept while the next lyrics load.
+    now_split: bool,
+    /// How many lines of synced lyrics are shown around the sung one; 0 shows them all.
+    lyrics_lines: u8,
     /// The queue panel at the right edge is open. It and the lyrics exclude each other.
     show_queue: bool,
     queue_refresh_at: Option<Instant>,
@@ -966,8 +983,14 @@ impl GuiApp {
             mini_restore: None,
             cover_palette: None,
             cover_blur: None,
+            cover_blur_fade: None,
+            shown_tint: None,
             cover_colors_on: !cfg!(test) && cover_colors_setting(),
             cover_accent_on: !cfg!(test) && cover_accent_setting(),
+            now_cover_size: if cfg!(test) { now_view::ViewSize::default() } else { now_view::size_setting(now_view::COVER_SIZE_FILE) },
+            now_split: false,
+            lyrics_lines: if cfg!(test) { 0 } else { now_view::lines_setting() },
+            lyrics_size: if cfg!(test) { now_view::ViewSize::default() } else { now_view::size_setting(now_view::LYRICS_SIZE_FILE) },
             show_queue: false,
             queue_refresh_at: None,
             queue_polled: Instant::now(),
@@ -1224,7 +1247,9 @@ impl GuiApp {
                 let blur = ctx.load_texture("cover blur", cover_colors::blur_image(&c.image), egui::TextureOptions::LINEAR);
                 let palette = cover_colors::palette(&c.image);
                 self.texture = Some((c.url.clone(), tex));
-                self.cover_blur = Some(blur);
+                if let Some(old) = self.cover_blur.replace(blur) {
+                    self.cover_blur_fade = Some((old, Instant::now()));
+                }
                 let accent_before = self.effective_accent();
                 self.cover_palette = Some((c.url.clone(), palette));
                 if self.effective_accent() != accent_before {
@@ -1263,7 +1288,40 @@ impl GuiApp {
         if bottom.a() == 0 {
             return fill;
         }
-        Fill::Gradient(p.tint, bottom)
+        Fill::Gradient(self.shown_tint().unwrap_or(p.tint), bottom)
+    }
+
+    /// The cover tint as it is shown now, eased toward the tint of the playing cover.
+    pub(super) fn shown_tint(&self) -> Option<Color32> {
+        let target = self.cover_palette.as_ref()?.1.tint;
+        let [r, g, b] = self.shown_tint?;
+        Some(Color32::from_rgba_premultiplied(r.round() as u8, g.round() as u8, b.round() as u8, target.a()))
+    }
+
+    /// Lets the background follow a new cover softly: the tint moves toward the new one and the
+    /// blurred cover of the song before fades out.
+    fn ease_cover_change(&mut self, ctx: &egui::Context) {
+        if self.cover_blur_fade.as_ref().is_some_and(|(_, since)| since.elapsed() >= COVER_FADE) {
+            self.cover_blur_fade = None;
+        }
+        let Some((_, p)) = &self.cover_palette else {
+            self.shown_tint = None;
+            return;
+        };
+        let target = [p.tint.r() as f32, p.tint.g() as f32, p.tint.b() as f32];
+        let shown = self.shown_tint.get_or_insert(target);
+        if shown.iter().zip(target).all(|(a, b)| (a - b).abs() < 0.5) {
+            *shown = target;
+        } else {
+            let k = 1.0 - (-ctx.input(|i| i.stable_dt.min(0.1)) * TINT_EASE).exp();
+            for (a, b) in shown.iter_mut().zip(target) {
+                *a += (b - *a) * k;
+            }
+            ctx.request_repaint();
+        }
+        if self.cover_blur_fade.is_some() {
+            ctx.request_repaint();
+        }
     }
 
     /// The texture for a card image. Starts the download the first time it is asked for.
@@ -1370,6 +1428,7 @@ impl GuiApp {
         self.pump_plugins();
         self.flush_eq();
         self.sync_texture(&ctx);
+        self.ease_cover_change(&ctx);
         self.check_theme_reload();
         if self.theme_dirty {
             self.apply_theme(&ctx);
@@ -3155,7 +3214,7 @@ fn build_player_view(frame: &eframe::Frame, url: &str) -> std::result::Result<wr
 fn spawn_thumb_load(client: Arc<Client>, tx: mpsc::UnboundedSender<Msg>, url: String) {
     tokio::spawn(async move {
         let image = match client.download_image(&url).await {
-            Ok(bytes) => tokio::task::spawn_blocking(move || tui::cover::decode(&bytes))
+            Ok(bytes) => tokio::task::spawn_blocking(move || tui::cover::decode(&bytes, tui::cover::THUMB_SIZE))
                 .await
                 .ok()
                 .flatten(),

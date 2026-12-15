@@ -5,13 +5,17 @@
 use image::{RgbImage, imageops::FilterType};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
 
-/// Decoded covers are kept at most this many pixels wide or high.
-const STORE_SIZE: u32 = 160;
+/// Small covers (cards, lists) are kept at most this many pixels wide or high.
+pub const THUMB_SIZE: u32 = 160;
+/// The cover of the playing song is kept at full size: the Now Playing page shows it large.
+pub const COVER_SIZE: u32 = 640;
 
-/// Decodes JPEG or PNG bytes into an RGB image. `None` if the data is not an image.
-pub fn decode(bytes: &[u8]) -> Option<RgbImage> {
+/// Decodes JPEG or PNG bytes into an RGB image at most `max` pixels wide or high, never
+/// enlarged. `None` if the data is not an image.
+pub fn decode(bytes: &[u8], max: u32) -> Option<RgbImage> {
     let img = image::load_from_memory(bytes).ok()?;
-    Some(img.thumbnail(STORE_SIZE, STORE_SIZE).to_rgb8())
+    let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };
+    Some(img.to_rgb8())
 }
 
 /// Size in cells (columns, rows) of an image of `img_w` x `img_h` pixels when it is fitted
@@ -119,10 +123,13 @@ mod tests {
         let img = RgbImage::from_pixel(300, 200, Rgb([10, 20, 30]));
         let mut png = Vec::new();
         img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-        let small = decode(&png).unwrap();
+        let small = decode(&png, THUMB_SIZE).unwrap();
         // Shrunk to the stored size, aspect ratio kept.
         assert_eq!(small.width(), 160);
         assert_eq!(small.height(), 107);
-        assert!(decode(b"not an image").is_none());
+        // Smaller than the limit: kept as it is.
+        let full = decode(&png, COVER_SIZE).unwrap();
+        assert_eq!((full.width(), full.height()), (300, 200));
+        assert!(decode(b"not an image", THUMB_SIZE).is_none());
     }
 }

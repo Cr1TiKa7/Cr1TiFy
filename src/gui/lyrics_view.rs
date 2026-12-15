@@ -115,15 +115,17 @@ impl GuiApp {
         let width = (rect.width() - 112.0).clamp(200.0, 820.0);
         let left = rect.left() + 56.0;
         let view_h = rect.height();
+        let scale = self.lyrics_size.lyrics_scale();
+        let (line_size, line_gap) = (LINE_SIZE * scale, LINE_GAP * scale);
 
         // Lay out every line once: where it starts and how tall it is.
         let mut y = view_h * 0.30;
         let mut lines = Vec::with_capacity(lyrics.lines.len());
         for line in &lyrics.lines {
             let text = if line.text.is_empty() { "\u{266a}" } else { line.text.as_str() };
-            let galley = ui.painter().layout(text.to_owned(), FontId::proportional(LINE_SIZE), Color32::WHITE, width);
+            let galley = ui.painter().layout(text.to_owned(), FontId::proportional(line_size), Color32::WHITE, width);
             lines.push((y, galley));
-            y += lines.last().map_or(0.0, |(_, g)| g.size().y) + LINE_GAP;
+            y += lines.last().map_or(0.0, |(_, g)| g.size().y) + line_gap;
         }
         let total = y + view_h * 0.5;
         let active = lyrics.active_line(self.app.progress_ms());
@@ -143,16 +145,27 @@ impl GuiApp {
         }
         self.lyrics_scroll = self.lyrics_scroll.clamp(0.0, (total - view_h).max(0.0));
 
+        // With a line count only the lines around the sung one are shown; they fade in and out.
+        let limit = usize::from(self.lyrics_lines);
+        let window = (limit > 0 && lyrics.synced).then(|| {
+            let start = active.unwrap_or(0).saturating_sub((limit - 1) / 2);
+            start..start + limit
+        });
+
         let painter = ui.painter().with_clip_rect(rect);
         let mut actions = Vec::new();
         for (i, (top, galley)) in lines.into_iter().enumerate() {
+            let alpha = window.as_ref().map_or(1.0, |w| ui.ctx().animate_bool_with_time(ui.scope_id().with(("lyric shown", i)), w.contains(&i), 0.35));
+            if alpha <= 0.01 {
+                continue;
+            }
             let top = rect.top() + top - self.lyrics_scroll;
             let height = galley.size().y;
             if top + height < rect.top() || top > rect.bottom() {
                 continue;
             }
-            let hit = Rect::from_min_size(pos2(left - 10.0, top - LINE_GAP / 2.0), vec2(width + 20.0, height + LINE_GAP)).intersect(rect);
-            let resp = ui.interact(hit, ui.scope_id().with(("lyric", i)), if lyrics.synced { Sense::click() } else { Sense::hover() });
+            let hit = Rect::from_min_size(pos2(left - 10.0, top - line_gap / 2.0), vec2(width + 20.0, height + line_gap)).intersect(rect);
+            let resp = ui.interact(hit, ui.scope_id().with(("lyric", i)), if lyrics.synced && alpha > 0.5 { Sense::click() } else { Sense::hover() });
             let color = if !lyrics.synced {
                 bright.gamma_multiply(0.92)
             } else if active == Some(i) {
@@ -162,10 +175,10 @@ impl GuiApp {
             } else {
                 dim
             };
-            if lyrics.synced && resp.hovered() {
+            if lyrics.synced && alpha > 0.5 && resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            painter.galley_with_override_text_color(pos2(left, top), galley, color);
+            painter.galley_with_override_text_color(pos2(left, top), galley, color.gamma_multiply(alpha));
             if resp.clicked()
                 && let Some(ms) = lyrics.lines[i].time_ms
             {
