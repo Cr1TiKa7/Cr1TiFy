@@ -94,6 +94,9 @@ const MAX_THUMBS_IN_FLIGHT: usize = 6;
 /// A gradient on the content area fades out over this height, the rest is the end color.
 const CONTENT_FADE: f32 = 460.0;
 const TRACK_ROW_GAP: f32 = 2.0;
+/// A sidebar lower than this uses rows of `SIDEBAR_ROW_LOW`, so that playlists still fit.
+const SIDEBAR_LOW_BELOW: f32 = 500.0;
+const SIDEBAR_ROW_LOW: f32 = 30.0;
 const CARD_GAP: f32 = 12.0;
 
 // ---------------------------------------------------------------------------------------
@@ -726,6 +729,8 @@ struct GuiApp {
     list_filter_key: String,
     /// A row of the shown list was clicked, so the selection is worth showing.
     row_picked: bool,
+    /// The window is so low that the sidebar uses smaller rows to leave room for the playlists.
+    sidebar_low: bool,
     /// The logout was asked for in the settings and waits for the second click.
     confirm_logout: bool,
     /// The logout was confirmed: the next frame deletes the login and closes the window.
@@ -934,6 +939,7 @@ impl GuiApp {
             disco_play: None,
             list_filter_key: String::new(),
             row_picked: false,
+            sidebar_low: false,
             confirm_logout: false,
             logout_requested: false,
             client_id_input: String::new(),
@@ -1458,7 +1464,7 @@ impl GuiApp {
     /// One entry of the sidebar: an icon and a label, with a bar on the left when active.
     fn sidebar_item(&self, ui: &mut egui::Ui, icon: Icon, label: &str, active: bool) -> egui::Response {
         let spotube = self.spotube();
-        let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+        let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if self.sidebar_low { SIDEBAR_ROW_LOW } else { 40.0 }), Sense::click());
         // The Spotube layout has rounded pills with a margin instead of full width bars.
         let rect = if spotube { full.shrink2(vec2(10.0, 1.0)) } else { full };
         let (icon_x, text_x) = if spotube { (20.0, 46.0) } else { (34.0, 62.0) };
@@ -1570,13 +1576,17 @@ impl GuiApp {
         let muted = st.color.unwrap_or(Color32::GRAY);
         let mut actions = Vec::new();
 
-        let top = Rect::from_min_max(rect.min + vec2(0.0, 18.0), pos2(rect.right(), rect.bottom() - 112.0));
+        // A low window gets smaller rows, so that a few playlists still show.
+        self.sidebar_low = rect.height() < SIDEBAR_LOW_BELOW;
+        let low = self.sidebar_low;
+        let foot = if low { 2.0 * SIDEBAR_ROW_LOW + 4.0 } else { 108.0 };
+        let top = Rect::from_min_max(rect.min + vec2(0.0, if low { 8.0 } else { 18.0 }), pos2(rect.right(), rect.bottom() - foot - 4.0));
         ui.scope_builder(UiBuilder::new().max_rect(top), |ui| {
             // In a low window the playlists end here and not under "Settings".
             ui.set_clip_rect(top.intersect(ui.clip_rect()));
             ui.spacing_mut().item_spacing.y = 2.0;
             // Back arrow: a small button, so it does not take a whole row.
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if low { 28.0 } else { 30.0 }), Sense::hover());
             let back = Rect::from_center_size(pos2(row.left() + 34.0, row.center().y), vec2(26.0, 26.0));
             let resp = ui.interact(back, ui.scope_id().with("back"), Sense::click());
             let can_go = self.overlay_open() || self.app.can_go_back();
@@ -1614,23 +1624,23 @@ impl GuiApp {
                 self.open_stats();
             }
 
-            ui.add_space(10.0);
+            ui.add_space(if low { 4.0 } else { 10.0 });
             divider(ui);
-            ui.add_space(8.0);
+            ui.add_space(if low { 4.0 } else { 8.0 });
             self.draw_sidebar_playlists(ui, &mut actions, false);
         });
 
-        let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 108.0), rect.max);
+        let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - foot), rect.max);
         ui.painter().hline(rect.left() + 16.0..=rect.right() - 16.0, bottom.top() - 2.0, Stroke::new(1.0, Color32::from_white_alpha(22)));
         ui.scope_builder(UiBuilder::new().max_rect(bottom), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if self.sidebar_item(ui, Icon::Settings, "Settings", self.show_settings).clicked() {
                 self.toggle_settings();
             }
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if low { SIDEBAR_ROW_LOW } else { 40.0 }), Sense::hover());
             icons::paint(
                 ui.painter(),
-                Rect::from_center_size(pos2(row.left() + 34.0, row.center().y), vec2(26.0, 26.0)),
+                Rect::from_center_size(pos2(row.left() + 34.0, row.center().y), vec2(if low { 22.0 } else { 26.0 }, if low { 22.0 } else { 26.0 })),
                 Icon::User,
                 muted,
                 false,
